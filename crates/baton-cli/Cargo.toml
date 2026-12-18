@@ -12,6 +12,7 @@ name = "deskbaton-cli"
 path = "src/main.rs"
 
 [dependencies]
+baton-agent.workspace = true
 baton-core.workspace = true
 baton-display.workspace = true
 baton-power.workspace = true

@@ -117,6 +117,13 @@ pub struct Levels {
 }
 
 impl Levels {
+    pub fn simulated() -> Self {
+        Self::with_backend(
+            Box::new(Simulated(std::cell::Cell::new([65, 35, vcp::MUTE_OFF]))),
+            None,
+        )
+    }
+
     /// `audio_device` 为找音频端点用的名称子串，`None` 时用显示器型号。
     pub fn new(audio_device: Option<String>) -> Self {
         Self::with_backend(crate::platform_levels_backend(), audio_device)
@@ -463,6 +470,54 @@ fn sample(channel: &[f32], t: f32) -> Option<f32> {
     let hi = (lo + 1).min(last);
     let frac = pos - lo as f32;
     Some(channel[lo] + (channel[hi] - channel[lo]) * frac)
+}
+
+struct Simulated(std::cell::Cell<[u16; 3]>);
+
+impl Simulated {
+    fn index(code: u8) -> Option<usize> {
+        [vcp::BRIGHTNESS, vcp::VOLUME, vcp::MUTE]
+            .iter()
+            .position(|item| *item == code)
+    }
+}
+
+impl Backend for Simulated {
+    fn get_vcp(&self, _: &DisplayId, code: u8) -> Result<VcpRead> {
+        Ok(match Self::index(code) {
+            Some(index) => VcpRead::Value(vcp::VcpValue {
+                current: self.0.get()[index],
+                max: 100,
+            }),
+            None => VcpRead::Unsupported,
+        })
+    }
+
+    fn set_vcp(&self, _: &DisplayId, code: u8, value: u16) -> Result<()> {
+        let mut values = self.0.get();
+        values[Self::index(code).ok_or(Error::Unsupported("模拟 VCP"))?] = value;
+        self.0.set(values);
+        Ok(())
+    }
+
+    fn gamma(&self, _: &DisplayId) -> Option<GammaTable> {
+        None
+    }
+    fn set_gamma(&self, _: &DisplayId, _: &GammaTable) -> Result<()> {
+        Err(Error::Unsupported("模拟调光"))
+    }
+    fn dim_curve(&self) -> DimCurve {
+        DimCurve::Linear { floor: 0.0 }
+    }
+    fn endpoint(&self, _: &str) -> Result<Option<EndpointVolume>> {
+        Ok(None)
+    }
+    fn set_endpoint_level(&self, _: &str, _: f32) -> Result<()> {
+        Err(Error::Unsupported("模拟端点"))
+    }
+    fn set_endpoint_mute(&self, _: &str, _: bool) -> Result<()> {
+        Err(Error::Unsupported("模拟端点"))
+    }
 }
 
 #[cfg(test)]

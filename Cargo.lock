@@ -345,8 +345,11 @@ dependencies = [
  "ctrlc",
  "env_logger",
  "gethostname",
+ "getrandom 0.4.3",
  "global-hotkey",
  "log",
+ "serde",
+ "serde_json",
  "tempfile",
  "windows 0.62.2",
 ]
@@ -355,6 +358,7 @@ dependencies = [
 name = "baton-cli"
 version = "0.1.1"
 dependencies = [
+ "baton-agent",
  "baton-core",
  "baton-display",
  "baton-power",
@@ -429,6 +433,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "webview2-com",
  "windows 0.62.2",
 ]
 

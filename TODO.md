@@ -58,9 +58,10 @@
   - [ ] 🔧 人在 Mac 上超过 Windows 空闲睡眠时间，Windows 不睡，能切回去
 - [x] Windows 自验第 1 层：`scripts/check-windows.sh` 在 Mac 上用 cargo-xwin 跑 Windows 目标 clippy，`ship.sh` 在 Mac 上接入
 - [x] Windows 自验第 2 层：`scripts/verify-ci.sh [--pack]` 推工作区快照到 `agent/verify-*` 等 CI；agent 分支上 Windows 安装冒烟测试 `scripts/smoke-windows.ps1`
-- [ ] Windows 远程调试脚本：经 SSH 部署 CI 安装包（落地前仍是裸 exe）、写配置、在登录会话里启动面板 / agent、取日志
-  - [ ] 🔧 目标机先用 Mac 上的 Windows ARM 虚拟机（UTM / Parallels，开 OpenSSH）；不验 DDC，验配对、交棒消息、剪贴板、面板
-  - [ ] 运行中的 agent 提供本地控制入口（查询持棒 / 对端状态、触发交棒），供远程脚本断言
+- [x] Windows 远程调试脚本（[设计](docs/superpowers/specs/2026-12-18-windows-debug-design.md)）：经 SSH 构建部署独立开发版、在登录会话里启动面板、取日志和截图、回归与回退
+  - [ ] 🔧 在已配对的 Windows 真机上验收测试实例，确认不影响日常面板
+  - [ ] 🔧 单独验收真实显示器的自动交棒往返与故障恢复
+  - [x] 运行中的 agent 提供本地控制入口（查询持棒 / 对端状态、触发交棒），供远程脚本断言
 - [x] 托盘通知、开机自启（面板「本机」卡片，见 `docs/superpowers/specs/2026-10-17-panel-settings-design.md`）
 - 安装器（[设计](docs/superpowers/specs/2026-10-18-installer-design.md)），按顺序推进：
   - [x] `tauri.conf.json` 打开 bundle：`productName` 改为 DeskBaton，`targets` 为 dmg + nsis，Windows `currentUser`

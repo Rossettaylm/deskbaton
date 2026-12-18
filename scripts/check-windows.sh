@@ -8,6 +8,8 @@ target=x86_64-pc-windows-msvc
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
+export PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
+
 if [[ $(uname -s) != Darwin ]]; then
 	echo "check-windows.sh 只在 macOS 上使用。" >&2
 	exit 2

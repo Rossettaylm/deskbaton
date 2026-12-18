@@ -320,6 +320,9 @@ pub fn update_status(slot: State<'_, UpdateSlot>) -> UpdateStatus {
 
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> std::result::Result<UpdateStatus, String> {
+    if crate::debug::lab_mode() {
+        return Err("测试实例不检查更新".into());
+    }
     match check_remote(&app).await {
         Ok(status) => {
             if status.kind == UpdateKind::Idle {
@@ -337,6 +340,9 @@ pub async fn check_update(app: AppHandle) -> std::result::Result<UpdateStatus, S
 
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> std::result::Result<(), String> {
+    if crate::debug::lab_mode() {
+        return Err("测试实例不安装更新".into());
+    }
     do_install(app).await.map_err(|e| {
         log::info!("{e}");
         cmd_err(e)

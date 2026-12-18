@@ -2,6 +2,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use baton_agent::control::{self, Action};
 use baton_core::ids::{DisplayId, InputCode, MacAddr};
 use baton_core::ports::{DisplayControl, DisplayInfo};
 use baton_core::{Error, Result};
@@ -17,6 +18,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "操作已开启本地调试的 agent 或面板")]
+    Debug {
+        #[arg(long, help = "选择隔离的模拟实例")]
+        lab: bool,
+        #[command(subcommand)]
+        action: Action,
+    },
     /// 列出支持 DDC/CI 的显示器
     Displays,
     /// 读取当前输入源
@@ -64,6 +72,10 @@ fn resolve(display: &dyn DisplayControl, matcher: &str) -> Result<DisplayId> {
 
 fn run(command: Command) -> Result<()> {
     match command {
+        Command::Debug { lab, action } => {
+            let reply = control::request(&control::directory(lab)?, action)?;
+            println!("{reply}");
+        }
         Command::Displays => {
             for d in baton_display::platform_display().list()? {
                 let mode = match baton_display::screen_mode(&d.id) {

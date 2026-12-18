@@ -1,6 +1,8 @@
 //! 组装各平台实现，启动链路与交棒协调器。无界面的 `deskbaton` 与面板 `deskbaton-gui` 共用。
 
+pub mod control;
 pub mod hotkey;
+pub mod lab;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -58,12 +60,18 @@ pub struct Agent {
     stop_clipboard: Option<Sender<()>>,
     clipboard_thread: Option<JoinHandle<()>>,
     files: Arc<FileService>,
+    lab: Option<lab::Side>,
+    return_armed: Arc<AtomicBool>,
 }
 
 impl Agent {
     /// 恢复上次残留的睡眠设置，加载身份、档案与本机状态，开始监听、发现、拨号，
     /// 并在独立线程运行协调器和输入源学习。
     pub fn start(options: Options) -> Result<Self> {
+        Self::start_inner(options, None)
+    }
+
+    fn start_inner(options: Options, lab: Option<lab::Side>) -> Result<Self> {
         let Options {
             config,
             data_dir,
@@ -72,8 +80,14 @@ impl Agent {
             file_observer,
             on_stopped,
         } = options;
-        let power = baton_power::platform_power();
-        if let Err(e) = power.restore_sleep() {
+        let power = || -> Box<dyn baton_core::ports::PowerControl> {
+            match &lab {
+                Some(_) => Box::new(lab::Power),
+                None => baton_power::platform_power(),
+            }
+        };
+        let coordinator_power = power();
+        if let Err(e) = coordinator_power.restore_sleep() {
             log::warn!("恢复残留的睡眠设置失败：{e}");
         }
         let state_path = data_dir.join("state.toml");
@@ -93,8 +107,13 @@ impl Agent {
         let my_code = lock(&learner).current();
 
         let (events, events_rx) = mpsc::channel();
-        baton_power::spawn_network_wake_watch(events.clone());
         let mut link_config = link_config(&me, &config, identity, store);
+        if lab.is_some() {
+            link_config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            link_config.discovery = false;
+        } else {
+            baton_power::spawn_network_wake_watch(events.clone());
+        }
         link_config.me.input_code = my_code;
         link_config.observer = observer;
         let hotkey = local.hotkey(&config.hotkey).to_owned();
@@ -105,7 +124,8 @@ impl Agent {
             link.local_addr(),
             data_dir.display()
         );
-        let (stop_learning, learning) = if config.display.mode == DisplayMode::Ddc {
+        let (stop_learning, learning) = if lab.is_none() && config.display.mode == DisplayMode::Ddc
+        {
             let (stop, stopped) = mpsc::channel();
             let learning = Learning {
                 learner: Arc::clone(&learner),
@@ -124,7 +144,10 @@ impl Agent {
         };
         let clipboard_sync = Arc::new(AtomicBool::new(local.clipboard_sync));
         let notifier: Arc<dyn Notifier> = Arc::from(notifier);
-        let access: Arc<dyn ClipboardAccess> = Arc::new(SystemClipboard::new());
+        let access: Arc<dyn ClipboardAccess> = match &lab {
+            Some(side) => side.clipboard.clone(),
+            None => Arc::new(SystemClipboard::new()),
+        };
         let echoes = Arc::new(Mutex::new(EchoSet::new()));
         let clipboard = Arc::new(ClipboardSync::new(
             Arc::clone(&access),
@@ -150,18 +173,25 @@ impl Agent {
             .map_err(|e| Error::Config(format!("无法启动剪贴板线程：{e}")))?;
         let files = FileService::start(
             Arc::clone(&link),
-            baton_power::platform_power(),
+            power(),
             events.clone(),
             Arc::clone(&notifier),
             file_observer,
             FileSettings {
                 auto_accept: local.file_auto_accept,
-                receive_dir: local.file_receive_dir.as_ref().map(PathBuf::from),
+                receive_dir: if lab.is_some() {
+                    Some(data_dir.join("received"))
+                } else {
+                    local.file_receive_dir.as_ref().map(PathBuf::from)
+                },
             },
         );
         let ports = Ports {
-            display: baton_display::platform_display(),
-            power,
+            display: match &lab {
+                Some(side) => Box::new(side.display.clone()),
+                None => baton_display::platform_display(),
+            },
+            power: coordinator_power,
             input: baton_input::router_for(&config.input),
             wake: WakeChain::from_config(&config.power.wake_chain, baton_power::available_wakers()),
             link: Arc::clone(&link) as Arc<dyn baton_core::ports::PeerLink>,
@@ -196,6 +226,8 @@ impl Agent {
             stop_clipboard: Some(stop_clipboard),
             clipboard_thread: Some(clipboard_thread),
             files,
+            lab,
+            return_armed: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -275,6 +307,7 @@ impl Agent {
 
     /// 通知协调器退出并等它结束，保证 `AwakeGuard` 已释放。可重复调用。
     pub fn shutdown(&mut self) {
+        self.return_armed.store(false, Ordering::Release);
         self.files.shutdown();
         self.stop_learning = None;
         self.stop_clipboard = None;

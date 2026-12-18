@@ -86,6 +86,9 @@ pub fn pair_device(
     address: String,
     fingerprint: Option<String>,
 ) -> Result<(), String> {
+    if crate::debug::lab_mode() {
+        return Err("测试实例仅连接模拟对端".into());
+    }
     let fingerprint = match fingerprint {
         Some(hex) => Some(auth::parse_fingerprint(&hex).ok_or("设备指纹格式不对")?),
         None => None,

@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use baton_core::config::{Config, DisplayConfig, default_config_path};
+use crate::debug::default_config_path;
+use baton_core::config::{Config, DisplayConfig};
 use baton_core::ids::{DisplayId, InputCode};
 use baton_core::ports::{DisplayControl, DisplayInfo};
 use baton_core::state_file::LocalState;
@@ -43,10 +44,19 @@ impl Panel {
                 (DisplayConfig::default(), Some(e.to_string()))
             }
         };
-        restore_leftover_dimming();
+        let (ddc, levels): (Box<dyn DisplayControl>, _) = match crate::debug::monitor() {
+            Some(monitor) => (Box::new(monitor), Levels::simulated()),
+            None => {
+                restore_leftover_dimming();
+                (
+                    baton_display::platform_display(),
+                    Levels::new(display.audio_device.clone()),
+                )
+            }
+        };
         Arc::new(Self {
-            ddc: Mutex::new(baton_display::platform_display()),
-            levels: Mutex::new(Levels::new(display.audio_device.clone())),
+            ddc: Mutex::new(ddc),
+            levels: Mutex::new(levels),
             pending: Mutex::new(HashMap::new()),
             display,
             config_error,
@@ -67,14 +77,25 @@ impl Panel {
         let mut displays = Vec::with_capacity(infos.len());
         for info in &infos {
             let current = ddc.get_input(&info.id).ok();
-            let fresh = match baton_display::screen_mode(&info.id) {
-                Ok(mode) => Some(mode),
-                Err(e) => {
-                    if !screens.contains_key(&info.id.0) {
-                        log::info!("{} 的显示模式未知：{e}", info.id.0);
+            let fresh = if crate::debug::lab_mode() {
+                Some(ScreenMode {
+                    width: 1920,
+                    height: 1080,
+                    pixel_width: 1920,
+                    pixel_height: 1080,
+                    refresh_hz: Some(60.0),
+                    scale_percent: Some(100),
+                })
+            } else {
+                match baton_display::screen_mode(&info.id) {
+                    Ok(mode) => Some(mode),
+                    Err(e) => {
+                        if !screens.contains_key(&info.id.0) {
+                            log::info!("{} 的显示模式未知：{e}", info.id.0);
+                        }
+                        retry = true;
+                        None
                     }
-                    retry = true;
-                    None
                 }
             };
             let screen = view::cached_mode(&mut screens, &info.id.0, fresh);
@@ -200,6 +221,9 @@ fn restore_leftover_dimming() {
 
 /// 文件不存在时用默认配置；存在但解析失败时报错，由调用方退回默认配置。
 fn load_display_config() -> Result<DisplayConfig> {
+    if crate::debug::lab_mode() {
+        return Ok(baton_agent::lab::config().display);
+    }
     let path = default_config_path()?;
     match std::fs::read_to_string(&path) {
         Ok(text) => Config::from_toml_str(&text)

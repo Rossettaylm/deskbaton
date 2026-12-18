@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::debug::default_config_path;
 use baton_agent::data_dir_of;
-use baton_core::config::default_config_path;
 use baton_core::files::SessionId;
 use baton_core::ids::{DeviceId, Platform};
 use baton_core::state_file::LocalState;

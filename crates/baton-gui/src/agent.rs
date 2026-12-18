@@ -5,8 +5,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::debug::default_config_path;
 use baton_agent::{Agent, Options, data_dir_of, hotkey, load_config};
-use baton_core::config::{DisplayMode, default_config_path};
+use baton_core::config::DisplayMode;
 use baton_core::event::Event;
 use baton_core::ids::{DeviceId, InputCode};
 use baton_core::ports::Notifier;
@@ -118,6 +119,9 @@ impl AgentSlot {
     }
 
     pub(crate) fn register_hotkey(&self, text: &str) -> Result<hotkey::Registration> {
+        if crate::debug::lab_mode() {
+            return Err(Error::Unsupported("测试实例不注册系统热键"));
+        }
         let parsed = hotkey::parse(text)?;
         let events = self
             .with_agent(Agent::events)
@@ -185,7 +189,7 @@ fn try_start(app: &AppHandle, exiting: &Arc<AtomicBool>, notify: Arc<AtomicBool>
     let path = default_config_path()?;
     let config = load_config(&path, true)?;
     let local = LocalState::load(&data_dir_of(&path).join("state.toml")).unwrap_or_default();
-    notify.store(local.notify, Ordering::SeqCst);
+    notify.store(!crate::debug::lab_mode() && local.notify, Ordering::SeqCst);
     let combo = local.hotkey(&config.hotkey);
     let hotkey = hotkey::parse(combo)?;
     let on_stopped = {
@@ -197,7 +201,7 @@ fn try_start(app: &AppHandle, exiting: &Arc<AtomicBool>, notify: Arc<AtomicBool>
             }
         })
     };
-    let agent = Agent::start(Options {
+    let options = Options {
         config,
         data_dir: data_dir_of(&path),
         notifier: Box::new(PanelNotifier {
@@ -214,7 +218,11 @@ fn try_start(app: &AppHandle, exiting: &Arc<AtomicBool>, notify: Arc<AtomicBool>
             os: notify,
         })),
         on_stopped,
-    })?;
+    };
+    if let Some(monitor) = crate::debug::monitor() {
+        return baton_agent::lab::start(options, monitor);
+    }
+    let agent = Agent::start(options)?;
     match hotkey::register(hotkey, agent.events()) {
         Ok(registration) => HOTKEY.with(|h| *h.borrow_mut() = Some(registration)),
         Err(e) => {

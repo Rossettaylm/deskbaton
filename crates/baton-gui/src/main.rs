@@ -5,6 +5,7 @@
 mod agent;
 mod bundle_config;
 mod commands;
+mod debug;
 mod devices;
 mod files;
 mod notify;
@@ -114,7 +115,7 @@ impl Write for TeeLog {
 }
 
 fn open_session_log() -> io::Result<(PathBuf, File)> {
-    let dir = baton_core::config::data_dir().map_err(|e| io::Error::other(e.to_string()))?;
+    let dir = debug::data_dir().map_err(|e| io::Error::other(e.to_string()))?;
     let path = session_log_path(&dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -143,6 +144,10 @@ fn init_logger() {
 
 fn main() -> ExitCode {
     init_logger();
+    let mut context = tauri::generate_context!();
+    if debug::lab_mode() {
+        context.config_mut().identifier.push_str(".lab");
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             match files::send_args(&argv) {
@@ -204,9 +209,11 @@ fn main() -> ExitCode {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             build_tray(app.handle())?;
-            crate::prefs::apply_autostart_on_launch();
+            if !debug::lab_mode() {
+                crate::prefs::apply_autostart_on_launch();
+            }
             #[cfg(target_os = "macos")]
-            if crate::startup::running_bundled() {
+            if !debug::lab_mode() && crate::startup::running_bundled() {
                 // SAFETY: 无参数。
                 let rc = unsafe { baton_macos_sys::deskbaton_helper_register() };
                 if rc != baton_macos_sys::OK {
@@ -217,16 +224,21 @@ fn main() -> ExitCode {
             }
             app.manage(update::UpdateSlot::new());
             app.manage(AgentSlot::start(app.handle()));
+            debug::start(app.handle())?;
             #[cfg(target_os = "macos")]
-            files::register_service(app.handle());
+            if !debug::lab_mode() {
+                files::register_service(app.handle());
+            }
             let argv: Vec<String> = std::env::args().collect();
             if let Some(paths) = files::send_args(&argv) {
                 files::request_send(app.handle(), paths);
             }
-            let updater = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                crate::update::auto_check(updater).await;
-            });
+            if !debug::lab_mode() {
+                let updater = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::update::auto_check(updater).await;
+                });
+            }
             let handle = app.handle().clone();
             if let Err(e) = ctrlc::set_handler(move || handle.exit(0)) {
                 log::warn!("无法注册退出信号处理：{e}");
@@ -244,11 +256,12 @@ fn main() -> ExitCode {
                 hide_panel(window.app_handle());
             }
         })
-        .build(tauri::generate_context!());
+        .build(context);
     match app {
         Ok(app) => {
             app.run(|app, event| {
                 if let RunEvent::Exit = event {
+                    debug::stop(app);
                     if let Some(panel) = app.try_state::<Arc<commands::Panel>>() {
                         panel.restore_levels();
                     }
@@ -272,7 +285,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id("main")
         .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .icon_as_template(true)
-        .tooltip("DeskBaton")
+        .tooltip(if debug::lab_mode() {
+            "DeskBaton 测试"
+        } else {
+            "DeskBaton"
+        })
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {

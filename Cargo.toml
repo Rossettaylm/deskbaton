@@ -45,6 +45,7 @@ gethostname = "1"
 clap = { version = "4", features = ["derive"] }
 cc = "1"
 windows = "0.62"
+webview2-com = "0.39"
 tauri = { version = "2.12", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-build = "2.7"
 tauri-plugin-updater = "2"

@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::mpsc::Sender;
 use std::thread;
 
-use baton_agent::{Agent, Options, data_dir_of, hotkey, load_config};
+use baton_agent::{Agent, Options, control, data_dir_of, hotkey, lab, load_config};
 use baton_core::config::default_config_path;
 use baton_core::event::Event;
 use baton_core::ports::Notifier;
@@ -20,6 +20,10 @@ use clap::Parser;
     about = "DeskBaton：一台显示器、多台电脑，一键交棒"
 )]
 struct Args {
+    #[arg(long, conflicts_with_all = ["config", "stdin", "debug_control"], help = "运行隔离的双端调试实例")]
+    lab: bool,
+    #[arg(long, help = "允许当前用户通过 deskbaton-cli debug 调试")]
+    debug_control: bool,
     /// 配置文件路径，默认为平台配置目录下的 DeskBaton/config.toml
     #[arg(long)]
     config: Option<PathBuf>,
@@ -52,17 +56,33 @@ fn run(args: Args) -> Result<()> {
         Some(path) => path,
         None => default_config_path()?,
     };
-    let config = load_config(&path, false)?;
+    let config = if args.lab {
+        lab::config()
+    } else {
+        load_config(&path, false)?
+    };
     let hotkey = hotkey::parse(&config.hotkey)?;
-    log::info!("使用配置 {}", path.display());
-    let agent = Agent::start(Options {
+    let (stop, stopped) = std::sync::mpsc::channel();
+    let options = Options {
         config,
         data_dir: data_dir_of(&path),
         notifier: Box::new(ConsoleNotifier),
         observer: None,
         file_observer: None,
-        on_stopped: Box::new(|| std::process::exit(0)),
-    })?;
+        on_stopped: Box::new(move || {
+            if args.lab {
+                let _ = stop.send(());
+            } else {
+                std::process::exit(0);
+            }
+        }),
+    };
+    let agent = if args.lab {
+        lab::start(options, lab::Monitor::default())?
+    } else {
+        log::info!("使用配置 {}", path.display());
+        Agent::start(options)?
+    };
 
     let shutdown = agent.events();
     ctrlc::set_handler(move || {
@@ -72,7 +92,23 @@ fn run(args: Args) -> Result<()> {
     if args.stdin {
         spawn_stdin_trigger(agent.events());
     }
-    hotkey::run_main_loop(hotkey, agent.events())
+    let events = agent.events();
+    let agent = std::sync::Arc::new(agent);
+    let _server = if args.debug_control || args.lab {
+        let agent = agent.clone();
+        Some(control::Server::start(
+            &control::directory(args.lab)?,
+            move |action| agent.debug(action),
+        )?)
+    } else {
+        None
+    };
+    if args.lab {
+        return stopped
+            .recv()
+            .map_err(|_| Error::Config("测试服务结束".into()));
+    }
+    hotkey::run_main_loop(hotkey, events)
 }
 
 fn spawn_stdin_trigger(events: Sender<Event>) {

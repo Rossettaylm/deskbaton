@@ -51,8 +51,9 @@ echo "已推送 $commit 到 $ref"
 find_run() {
 	local workflow=$1 event=$2 id
 	for _ in $(seq 1 30); do
-		id=$(gh run list --workflow "$workflow" --branch "$ref" --event "$event" --limit 20 \
-			--json databaseId,headSha --jq ".[] | select(.headSha == \"$commit\") | .databaseId" | head -n 1)
+		id=$(gh run list --workflow "$workflow" --limit 30 \
+			--json databaseId,headSha,headBranch,event --jq '.[] | [.databaseId,.headSha,.headBranch,.event] | @tsv' |
+			awk -v sha="$commit" -v ref="$ref" -v event="$event" '$2 == sha && $3 == ref && $4 == event && !found++ { print $1 }')
 		if [[ -n $id ]]; then
 			echo "$id"
 			return 0

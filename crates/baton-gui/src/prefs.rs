@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+use crate::debug::default_config_path;
 use baton_agent::{Agent, data_dir_of, hostname, hotkey, load_config};
 use baton_core::autostart::{self, AutostartOnLaunch};
-use baton_core::config::default_config_path;
 use baton_core::state_file::LocalState;
 use baton_core::{Error, Result};
 use serde::Serialize;
@@ -85,7 +85,7 @@ fn read_prefs(slot: &AgentSlot) -> Result<PrefsView> {
         clipboard_sync: slot
             .with_agent(Agent::clipboard_sync)
             .unwrap_or(local.clipboard_sync),
-        autostart: startup::is_enabled().unwrap_or(false),
+        autostart: !crate::debug::lab_mode() && startup::is_enabled().unwrap_or(false),
         files: crate::files::receive_prefs(slot),
     })
 }
@@ -127,6 +127,9 @@ pub fn set_clipboard_sync(
 
 #[tauri::command]
 pub fn set_autostart(on: bool) -> std::result::Result<bool, String> {
+    if crate::debug::lab_mode() {
+        return Err("测试实例不修改登录项".into());
+    }
     startup::set_enabled(on).map_err(|e| e.to_string())?;
     if on {
         let _ = LocalState::update(&state_path().map_err(|e| e.to_string())?, |s| {

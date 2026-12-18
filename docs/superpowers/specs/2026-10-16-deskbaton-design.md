@@ -131,7 +131,7 @@ crates/
                     无界面程序 deskbaton：主线程运行系统事件循环（macOS 为 native 中的 NSApplication，
                     Windows 为消息循环），全局热键依赖它分发；`--stdin` 可用回车代替热键调试；
                     Ctrl+C 经 Shutdown 事件退出，退出前释放保持唤醒
-  baton-cli/        调试工具 deskbaton-cli：displays / get-input / set-input / wol / stay-awake
+  baton-cli/        调试工具 deskbaton-cli：displays / get-input / set-input / wol / stay-awake / debug
   baton-gui/        面板 deskbaton-gui（Tauri 2）：进程内运行 agent；显示器信息、切换输入源、设备配对。
                     设计见 `2026-10-16-display-panel-design.md`、`2026-10-17-pairing-design.md`
 ```
