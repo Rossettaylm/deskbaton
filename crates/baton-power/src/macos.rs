@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Mutex, Once};
 use std::thread;
 use std::time::Duration;
 
@@ -13,9 +13,10 @@ use baton_macos_sys as sys;
 
 use crate::sleep_helper;
 use crate::switch::SharedSwitch;
-use crate::wake_reason::is_network_wake_reason;
+use crate::wake_reason::WakeWatch;
 
-static WAKE_TX: Mutex<Option<Sender<()>>> = Mutex::new(None);
+static WAKE_TX: Mutex<Option<Sender<(bool, i64)>>> = Mutex::new(None);
+static WATCH: Once = Once::new();
 
 static STAY_AWAKE: SharedSwitch = SharedSwitch::new(begin, end);
 
@@ -23,30 +24,53 @@ static STAY_AWAKE: SharedSwitch = SharedSwitch::new(begin, end);
 pub struct MacPower;
 
 /// IOKit 在专用线程的 CFRunLoop 上调用；只向通道发信号。
-unsafe extern "C" fn on_system_wake() {
+unsafe extern "C" fn on_power_change(sleeping: i32, stamp: i64) {
     if let Ok(guard) = WAKE_TX.lock()
         && let Some(tx) = guard.as_ref()
     {
-        let _ = tx.send(());
+        let _ = tx.send((sleeping != 0, stamp));
     }
 }
 
 pub(crate) fn spawn_network_wake_watch(events: Sender<Event>) {
     let (tx, rx) = mpsc::channel();
     *WAKE_TX.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-    thread::spawn(|| {
-        // SAFETY: 回调只向通道发信号。
-        let rc = unsafe { sys::deskbaton_watch_wake(Some(on_system_wake)) };
-        if rc != sys::OK {
-            log::warn!("无法订阅系统唤醒：原生错误码 {rc}");
-        }
+    WATCH.call_once(|| {
+        thread::spawn(|| {
+            // SAFETY: 回调只向通道发信号，进程内只有一个 IOKit 订阅。
+            let rc = unsafe { sys::deskbaton_watch_wake(Some(on_power_change)) };
+            if rc != sys::OK {
+                log::warn!("无法订阅系统唤醒：原生错误码 {rc}");
+            }
+        });
     });
     thread::spawn(move || {
-        while rx.recv().is_ok() {
-            if is_network_wake_reason(&kern_wakereason())
-                && events.send(Event::NetworkWake).is_err()
-            {
-                break;
+        while let Ok((sleeping, stamp)) = rx.recv() {
+            if !sleeping {
+                continue;
+            }
+            let mut watch = WakeWatch(stamp);
+            loop {
+                let (finished, stamp) = match rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok((true, baseline)) => {
+                        watch = WakeWatch(baseline);
+                        continue;
+                    }
+                    Ok((false, stamp)) => (true, stamp),
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    // SAFETY: 无参数，返回内核最近一次唤醒时间或 -1。
+                    Err(RecvTimeoutError::Timeout) => {
+                        (false, unsafe { sys::deskbaton_wake_time() })
+                    }
+                };
+                if watch.network_wake(stamp, kern_wakereason)
+                    && events.send(Event::NetworkWake).is_err()
+                {
+                    return;
+                }
+                if finished {
+                    break;
+                }
             }
         }
     });

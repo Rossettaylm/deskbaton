@@ -68,7 +68,7 @@ Mac 和 Windows 用各自的安装包装上 DeskBaton。CI 构建并上传这两
 
 ### 4.2 Mac 特权助手（安装版）
 
-助手是独立小二进制，放进 `DeskBaton.app`。LaunchDaemon plist 放在 `Contents/Library/LaunchDaemons/`，供 `SMAppService` 按文件名登记。助手只接受这两条完整命令，对应现有 sudoers 规则：
+助手是独立小二进制，放进 `DeskBaton.app`。通过 Tauri 的 `bundle.macOS.files` 在签名前将 LaunchDaemon plist 放在 `Contents/Library/LaunchDaemons/`，供 `SMAppService` 按文件名登记。Pack 校验成品内的 plist、助手可执行文件和签名，缺失时构建失败。助手只接受这两条完整命令，对应现有 sudoers 规则：
 
 - `/usr/bin/pmset -a disablesleep 1`
 - `/usr/bin/pmset -a disablesleep 0`

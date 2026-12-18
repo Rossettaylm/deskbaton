@@ -3,6 +3,8 @@
 #import <IOKit/IOKitLib.h>
 #import <IOKit/IOMessage.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 
 #include "deskbaton_native.h"
 
@@ -49,17 +51,33 @@ int32_t deskbaton_wake_display(void) {
     return rc == kIOReturnSuccess ? DESKBATON_OK : DESKBATON_ERR_IO;
 }
 
+int64_t deskbaton_wake_time(void) {
+    struct timeval time = {0};
+    size_t size = sizeof(time);
+    if (sysctlbyname("kern.waketime", &time, &size, NULL, 0) != 0 || size != sizeof(time)) {
+        return -1;
+    }
+    return (int64_t)time.tv_sec * 1000000 + time.tv_usec;
+}
+
 static void power_callback(void *refcon, io_service_t service, uint32_t messageType, void *arg) {
     (void)refcon;
     (void)service;
     switch (messageType) {
         case kIOMessageCanSystemSleep:
-        case kIOMessageSystemWillSleep:
             IOAllowPowerChange(g_root_port, (long)arg);
             break;
+        case kIOMessageSystemWillSleep:
+            // 必须在同意睡眠之前采样，工作线程可能到暗唤醒时才有机会运行。
+            if (g_wake_cb) {
+                g_wake_cb(1, deskbaton_wake_time());
+            }
+            IOAllowPowerChange(g_root_port, (long)arg);
+            break;
+        case kIOMessageSystemWillNotSleep:
         case kIOMessageSystemHasPoweredOn:
             if (g_wake_cb) {
-                g_wake_cb();
+                g_wake_cb(0, deskbaton_wake_time());
             }
             break;
         default:

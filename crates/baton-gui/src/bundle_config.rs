@@ -20,15 +20,15 @@ mod tests {
         );
         let bins = v["bundle"]["externalBin"].as_array().unwrap();
         assert!(bins.iter().any(|b| b == "binaries/deskbaton-sleep-helper"));
-        let cmd = v["build"]["beforeBundleCommand"].as_str().unwrap();
+        let plist = "io.github.rossettaylm.deskbaton.sleep.plist";
+        let dest = format!("Library/LaunchDaemons/{plist}");
+        let source = format!("macos/LaunchDaemons/{plist}");
+        assert_eq!(v["bundle"]["macOS"]["files"][dest], source);
         assert!(
-            cmd.contains("git rev-parse --show-toplevel"),
-            "Tauri 钩子的 cwd 不是 crates/baton-gui，相对路径会 127"
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(source)
+                .is_file()
         );
-        assert!(cmd.contains("scripts/embed-sleep-daemon.sh"));
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../scripts/embed-sleep-daemon.sh");
-        assert!(script.is_file(), "{}", script.display());
         assert_eq!(
             v["bundle"]["macOS"]["signingIdentity"], "-",
             "Apple Silicon 上 linker-signed 半截签名会被 Gatekeeper 报已损坏"
@@ -111,7 +111,7 @@ mod tests {
         );
         assert!(yml.contains("tauri-apps/tauri-action"));
         assert!(yml.contains("crates/baton-gui"));
-        assert!(yml.contains("beforeBundleCommand"));
+        assert!(yml.contains("scripts/check-sleep-helper.sh"));
         assert!(
             yml.contains("target/release/bundle/dmg") && yml.contains("|| true"),
             "产物在 workspace target 下；find 缺目录时不能让 pipefail 失败"

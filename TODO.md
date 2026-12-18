@@ -16,7 +16,7 @@
 - [ ] 🔧 在 Windows 上停留超过 Mac 的 `displaysleep` 后切回：`stay_awake` 已在对端在线期间持 `PreventUserIdleDisplaySleep`，待合盖实测 USB-C 仍有视频、KVM 交键鼠
 - [x] Mac `stay_awake`：IOKit 合盖睡眠控制 + 防空闲睡眠断言
 - [x] Mac 启动时检查并清理残留的睡眠设置
-- [ ] 🔧 验收清单第 1 项：合盖 Mac 切到 Windows，5 分钟内切回不用开盖
+- [x] 🔧 验收清单第 1 项：合盖 Mac 切到 Windows，5 分钟内切回不用开盖（2026-12-19 用户确认）
 - [x] Windows 端 DDC 读写（Dxva2，型号和序列号取自注册表 EDID）+ `wake_display`
 - [x] CI 手动触发的 Windows 构建（`windows-build.yml`），产出 `deskbaton-cli.exe`、`deskbaton.exe`、`deskbaton-gui.exe` 供实测
 - [ ] 🔧 到 Windows 机器上跑 `deskbaton-cli displays / get-input / set-input` 验证
@@ -62,12 +62,14 @@
   - [ ] 🔧 在已配对的 Windows 真机上验收测试实例，确认不影响日常面板
   - [ ] 🔧 单独验收真实显示器的自动交棒往返与故障恢复
   - [x] 运行中的 agent 提供本地控制入口（查询持棒 / 对端状态、触发交棒），供远程脚本断言
+  - [ ] Mac 命令行 agent 在 `--debug-control` 下收到 SIGTERM 后清理本次会话目录与 active 标记
 - [x] 托盘通知、开机自启（面板「本机」卡片，见 `docs/superpowers/specs/2026-10-17-panel-settings-design.md`）
 - 安装器（[设计](docs/superpowers/specs/2026-10-18-installer-design.md)），按顺序推进：
   - [x] `tauri.conf.json` 打开 bundle：`productName` 改为 DeskBaton，`targets` 为 dmg + nsis，Windows `currentUser`
   - [x] NSIS 钩子写入 / 删除 HKCU Run 键
   - [x] macOS 安装版首次启动用 `SMAppService` 登记登录项；开发版维持 LaunchAgent
   - [x] `baton-sleep-helper` + 安装版经助手执行 pmset；开发版维持 sudoers
+  - [ ] 加固睡眠助手 XPC，检查调用方身份并拒绝缺失或类型错误的 disablesleep 字段
   - [x] `pack.yml` 在 main / 手动触发时打 `.dmg` 与 NSIS，上传后改名为设计第 3 节文件名；删除 `windows-build.yml`
   - [x] CI：非 macOS clippy 不再因 `SleepPrivileges` 死代码失败；`beforeBundleCommand` 按仓库根找脚本，Windows 打包装时去掉该钩子
   - [x] CI：Linux 链路测试不再抢已释放端口；Pack 在 workspace `target/` 下找安装包
@@ -89,7 +91,10 @@
   - [ ] 🔧 更新设计验收清单第 1–6 项
   - [x] tag 构建两个 job 同时创建 Release 会撞 `already_exists`（v0.0.9 Mac job 因此失败，重跑后通过）：先由单独 job 建好 Release，打包 job 只上传
 - [ ] Mac 首次运行检查 `womp` 已开、当前网络的私有 Wi-Fi 地址为「固定」，不满足时提示
-- [ ] 🔧 合盖睡死后再从 Windows 切：`NetworkWake`（`kern.wakereason` 含 `wifibt`）已短时 `stay_awake` + `wake_display`，待实测能撑到重连并亮屏、不必开盖
+- [ ] 双向睡眠唤醒：三轮 WoL、合盖 Mac 暗唤醒检测、重连前保持唤醒、安装包内睡眠助手完整性检查
+- [ ] 修复合盖 Mac 醒来时旧连接未超时、新连接短暂掉线导致 Windows 取消交棒的问题（已实现，双端真机通过，三平台 CI 仍有下方 Linux 文件回环失败）
+- [ ] 🔧 Windows S3 和合盖接电的 Mac 双向唤醒，核对系统日志、配对重连和睡眠设置恢复（[免切屏联调记录](docs/research/2026-12-18-sleep-wake.md)，待用户确认）
+- [x] 🔧 从 Windows 单击切回合盖睡眠的 Mac，不必开盖，外屏及键鼠恢复（2026-12-19 用户确认，[26 秒和 62 秒真睡记录](docs/research/2026-12-18-sleep-wake.md)）
 - [ ] 🔧 Wi-Fi 魔术包唤醒：睡眠超过 1 小时（验收清单第 2 项）、电池供电
 - [ ] 🔧 验收清单第 1–5 项
 - [ ] 多台显示器适配：整机交棒，本机接的所有显示器一起切给对端（2026-10-19 用户确认）。先写设计文档，定各显示器的输入源编码学习、持棒判定、部分显示器切换失败的处理和面板展示；同型号区分依赖「待定」里的 `DisplayInfo::select` 按 id / 序列号匹配

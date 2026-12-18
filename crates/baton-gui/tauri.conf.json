@@ -3,8 +3,7 @@
   "productName": "DeskBaton",
   "identifier": "io.github.rossettaylm.deskbaton.panel",
   "build": {
-    "frontendDist": "ui",
-    "beforeBundleCommand": "bash -c 'bash \"$(git rev-parse --show-toplevel)/scripts/embed-sleep-daemon.sh\"'"
+    "frontendDist": "ui"
   },
   "app": {
     "withGlobalTauri": true,
@@ -44,6 +43,9 @@
     "icon": ["icons/icon.png", "icons/icon.ico"],
     "externalBin": ["binaries/deskbaton-sleep-helper"],
     "macOS": {
+      "files": {
+        "Library/LaunchDaemons/io.github.rossettaylm.deskbaton.sleep.plist": "macos/LaunchDaemons/io.github.rossettaylm.deskbaton.sleep.plist"
+      },
       "minimumSystemVersion": "13.0",
       "signingIdentity": "-"
     },

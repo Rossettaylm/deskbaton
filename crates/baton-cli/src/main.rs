@@ -39,7 +39,7 @@ enum Command {
         #[arg(long, default_value = "auto")]
         display: String,
     },
-    /// 发送 Wake-on-LAN 魔术包（受限广播 + 本机各子网广播，可选再单播到 --ip）
+    /// 发送三轮 WoL 魔术包。--ip 匹配直连网段时只在该网段广播并单播
     Wol {
         mac: MacAddr,
         #[arg(long)]
@@ -116,7 +116,7 @@ fn run(command: Command) -> Result<()> {
             let sent = baton_power::wake::WolWaker
                 .send(mac, ip)
                 .map_err(|e| Error::Wake(e.to_string()))?;
-            println!("已向 {mac} 发送魔术包（{sent} 个目的地址）");
+            println!("已向 {mac} 发送三轮魔术包（成功提交 {sent} 个 UDP 包）");
         }
         Command::StayAwake { secs } => {
             if cfg!(target_os = "macos") && !sleep_helper::installed() {

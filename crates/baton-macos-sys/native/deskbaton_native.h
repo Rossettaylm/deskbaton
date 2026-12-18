@@ -54,8 +54,10 @@ int32_t deskbaton_stay_awake_begin(void);
 int32_t deskbaton_stay_awake_end(void);
 /* 声明一次本地用户活动，点亮显示输出。 */
 int32_t deskbaton_wake_display(void);
-/* 在当前线程跑 CFRunLoop，系统从睡眠醒来时调用 cb。不返回。 */
-typedef void (*deskbaton_wake_cb)(void);
+/* 唤醒时间戳（微秒），读取失败返回 -1。 */
+int64_t deskbaton_wake_time(void);
+/* 在当前线程跑 CFRunLoop。进入睡眠前传 1，恢复完整唤醒或取消睡眠传 0。 */
+typedef void (*deskbaton_wake_cb)(int32_t sleeping, int64_t wake_time);
 int32_t deskbaton_watch_wake(deskbaton_wake_cb cb);
 
 /* 在主线程运行 NSApplication 事件循环（不显示 Dock 图标），全局热键依赖它分发事件；不返回。 */

@@ -111,7 +111,6 @@ jobs:
           $conf = 'crates/baton-gui/tauri.conf.json'
           $j = Get-Content $conf -Raw | ConvertFrom-Json
           $j.bundle.externalBin = @()
-          $j.build.beforeBundleCommand = ''
           $j | ConvertTo-Json -Depth 20 | Set-Content $conf
       - uses: tauri-apps/tauri-action@v0
         if: github.ref_type != 'tag'
@@ -163,6 +162,9 @@ jobs:
               -name '*.exe' 2>/dev/null | head -n 1 || true)
           fi
           test -n "$src"
+          if [ "${{ matrix.bundle }}" = "dmg" ]; then
+            bash scripts/check-sleep-helper.sh "$src"
+          fi
           cp "$src" "dist/DeskBaton-${{ steps.ver.outputs.version }}-${{ matrix.artifact_suffix }}"
       - uses: actions/upload-artifact@v4
         with:

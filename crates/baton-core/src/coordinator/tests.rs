@@ -554,13 +554,17 @@ fn network_wake_then_peer_online_upgrades_to_max() {
 }
 
 #[test]
-fn network_wake_while_peer_online_only_lights_display() {
+fn network_wake_bridges_late_disconnect_until_reconnect() {
     let monitor = Monitor::new(MAC, false);
-    let (mut a, _b, now) = pair(&monitor, Setup::default(), Setup::default());
+    let (mut a, b, now) = pair(&monitor, Setup::default(), Setup::default());
     a.c.handle(Event::NetworkWake, now);
     assert_eq!(a.probe.calls(), ["wake_display"]);
-    assert_eq!(*a.probe.awake_requests.lock().unwrap(), [Duration::MAX]);
+    a.c.handle(Event::PeerOffline(b.id.clone()), now);
+    assert_eq!(a.probe.guards(), 1, "睡前连接断开时仍有短时保护");
+    online(&mut a, &b, now);
     assert_eq!(a.probe.guards(), 1);
+    a.c.handle(Event::PeerOffline(b.id.clone()), now);
+    assert_eq!(a.probe.guards(), 0);
 }
 
 #[test]
@@ -721,6 +725,90 @@ fn wakes_offline_peer_then_hands_off() {
         ),
         ["prepare"]
     );
+}
+
+#[test]
+fn waking_mac_survives_transient_connections_without_switching_twice() {
+    let monitor = Monitor::new(WIN, false);
+    let (mut mac, mut win, now) = pair(
+        &monitor,
+        Setup::default(),
+        Setup {
+            wake: Some(WakeOutcome::Sent),
+            ..Setup::default()
+        },
+    );
+    know_offline(&mut win, &mac, Some(Platform::Macos), now);
+    win.c.handle(Event::HandoffTo(mac.id.clone()), now);
+    let deadline = win.c.next_deadline();
+    let mut stale = vec![];
+    for seconds in [1, 3, 5] {
+        let t = now + Duration::from_secs(seconds);
+        online(&mut win, &mac, t);
+        let sent = win.probe.take_sent();
+        assert_eq!(sent.len(), 1);
+        if let Message::Prepare { handoff_id } = sent[0].1 {
+            assert_eq!(win.c.state(), AgentState::HandingOff(handoff_id));
+            stale.push(handoff_id);
+        }
+        win.c.handle(Event::PeerOffline(mac.id.clone()), t);
+        assert_eq!(win.c.next_deadline(), deadline);
+        assert_eq!(win.c.state(), AgentState::Holding);
+    }
+    assert_eq!(stale.len(), 3);
+    let t = now + Duration::from_secs(7);
+    online(&mut win, &mac, t);
+    for id in stale {
+        win.c.handle(
+            Event::Message {
+                from: mac.id.clone(),
+                message: Message::Ready { handoff_id: id },
+            },
+            t,
+        );
+    }
+    assert_eq!(monitor.current(), WIN);
+    assert!(win.probe.calls().is_empty());
+    assert_eq!(kinds(&deliver(&win, &mut mac, t)), ["prepare"]);
+    deliver(&mac, &mut win, t);
+    assert_eq!(monitor.current(), MAC);
+    assert_eq!(win.probe.calls(), ["release"]);
+}
+
+#[test]
+fn wake_reconnect_stops_on_expiry_unpair_or_input_change() {
+    for scenario in ["expired", "removed", "changed"] {
+        let monitor = Monitor::new(WIN, false);
+        let (mut mac, mut win, now) = pair(
+            &monitor,
+            Setup::default(),
+            Setup {
+                wake: Some(WakeOutcome::Sent),
+                ..Setup::default()
+            },
+        );
+        know_offline(&mut win, &mac, Some(Platform::Macos), now);
+        win.c.handle(Event::Hotkey, now);
+        let deadline = win.c.next_deadline().unwrap();
+        online(&mut win, &mac, now);
+        if scenario == "changed" {
+            deliver(&win, &mut mac, now);
+            *monitor.current.lock().unwrap() = MAC;
+            deliver(&mac, &mut win, now);
+        } else {
+            win.probe.take_sent();
+            win.c.handle(Event::PeerOffline(mac.id.clone()), now);
+            if scenario == "removed" {
+                win.c.handle(Event::PeerRemoved(mac.id.clone()), now);
+                online(&mut win, &mac, now);
+            } else {
+                online(&mut win, &mac, deadline);
+            }
+            assert!(win.probe.take_sent().is_empty());
+        }
+        assert_eq!(win.c.next_deadline(), None);
+        assert!(win.probe.calls().is_empty());
+    }
 }
 
 #[test]

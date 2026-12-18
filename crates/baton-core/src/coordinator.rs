@@ -65,6 +65,7 @@ enum Pending {
         id: HandoffId,
         target: DeviceId,
         deadline: Instant,
+        wake_deadline: Option<Instant>,
     },
     AwaitTaken {
         id: HandoffId,
@@ -209,6 +210,12 @@ impl Coordinator {
             Event::PeerUpdated(info) => self.on_peer_updated(info),
             Event::PeerOffline(peer) => self.on_peer_offline(&peer),
             Event::PeerRemoved(peer) => {
+                if matches!(&self.pending, Some(Pending::Waking {target, ..} | Pending::AwaitReady {target, ..}) if *target == peer)
+                {
+                    self.pending = None;
+                    self.set_state(AgentState::Holding);
+                    self.notify("已解除配对，停止切换");
+                }
                 self.on_peer_offline(&peer);
                 self.known.remove(&peer);
             }
@@ -235,6 +242,7 @@ impl Coordinator {
                 id,
                 target,
                 deadline,
+                ..
             }) if now >= deadline => {
                 self.abort_before_switch(&target, id, "对方没有响应");
             }
@@ -337,7 +345,7 @@ impl Coordinator {
             },
         };
         if self.online.contains(&target) {
-            self.start_prepare(target, now);
+            self.start_prepare(target, now, None);
             return;
         }
         let platform = self.known.get(&target).and_then(|p| p.platform);
@@ -412,9 +420,19 @@ impl Coordinator {
         };
         self.known.insert(peer.clone(), merged);
         self.sync_awake();
-        if matches!(&self.pending, Some(Pending::Waking { target, .. }) if *target == peer) {
+        if self.awake_for_peers.is_some() {
+            self.dark_wake = None;
+        }
+        if let Some(Pending::Waking { target, deadline }) = &self.pending
+            && *target == peer
+        {
+            let deadline = *deadline;
+            if now >= deadline {
+                self.tick(now);
+                return;
+            }
             self.pending = None;
-            self.start_prepare(peer, now);
+            self.start_prepare(peer, now, Some(deadline));
         }
     }
 
@@ -445,6 +463,14 @@ impl Coordinator {
         self.online.remove(peer);
         self.sync_awake();
         match self.pending.take() {
+            Some(Pending::AwaitReady {
+                target,
+                wake_deadline: Some(deadline),
+                ..
+            }) if target == *peer => {
+                self.set_state(AgentState::Holding);
+                self.wait_for_reconnect(target, deadline);
+            }
             Some(Pending::AwaitReady { id, target, .. }) if target == *peer => {
                 self.abort_before_switch(&target, id, "对方已离线");
             }
@@ -494,7 +520,13 @@ impl Coordinator {
         }
     }
 
-    fn start_prepare(&mut self, target: DeviceId, now: Instant) {
+    // 唤醒后对端可能仍保有睡前连接，拒绝刚握手的新连接。
+    fn wait_for_reconnect(&mut self, target: DeviceId, deadline: Instant) {
+        log::info!("等待 {} 唤醒后重新连接", target.0);
+        self.pending = Some(Pending::Waking { target, deadline });
+    }
+
+    fn start_prepare(&mut self, target: DeviceId, now: Instant, wake_deadline: Option<Instant>) {
         if self.known.get(&target).and_then(|p| p.input_code).is_none() {
             self.notify(&format!(
                 "{0} 还没识别接口：先用显示器菜单切到 {0}，在它上面操作一次键鼠",
@@ -508,14 +540,20 @@ impl Coordinator {
             .link
             .send(&target, &Message::Prepare { handoff_id: id })
         {
-            self.notify(&format!("无法联系 {}：{e}", target.0));
+            if let Some(deadline) = wake_deadline {
+                self.wait_for_reconnect(target, deadline);
+            } else {
+                self.notify(&format!("无法联系 {}：{e}", target.0));
+            }
             return;
         }
         self.set_state(AgentState::HandingOff(id));
+        let ready_deadline = now + self.timings.ready_timeout;
         self.pending = Some(Pending::AwaitReady {
             id,
             target,
-            deadline: now + self.timings.ready_timeout,
+            deadline: wake_deadline.map_or(ready_deadline, |d| d.min(ready_deadline)),
+            wake_deadline,
         });
     }
 
@@ -566,9 +604,23 @@ impl Coordinator {
 
     /// 持棒方：交出键鼠、保持唤醒、送出随身数据，最后切换输入源。
     fn on_ready(&mut self, from: DeviceId, id: HandoffId, now: Instant) {
-        if !matches!(&self.pending, Some(Pending::AwaitReady { id: pending, target, .. })
-            if *pending == id && *target == from)
-        {
+        let Some(Pending::AwaitReady {
+            id: pending,
+            target,
+            deadline,
+            wake_deadline,
+        }) = &self.pending
+        else {
+            return;
+        };
+        if *pending != id || *target != from || now >= *deadline {
+            return;
+        }
+        if wake_deadline.is_some() && !self.shows_my_input() {
+            self.pending = None;
+            self.send_abort(&from, id, "无法确认本机仍持棒");
+            self.set_state(AgentState::Idle);
+            self.notify("无法确认画面仍在本机，停止切换");
             return;
         }
         self.pending = None;
@@ -719,24 +771,24 @@ impl Coordinator {
         if self.online.is_empty() {
             if self.awake_for_peers.is_some() {
                 self.awake_for_peers = None;
-                log::info!("对端离线，恢复系统睡眠");
+                log::info!("对端离线，释放长时保持唤醒");
             }
             return;
         }
         if self.awake_for_peers.is_none() {
             self.awake_for_peers = self.hold_awake(Duration::MAX);
         }
-        self.dark_wake = None;
     }
 
     fn on_network_wake(&mut self) {
         if let Err(e) = self.ports.power.wake_display() {
             log::warn!("点亮显示失败：{e}");
         }
-        if self.awake_for_peers.is_some() {
-            return;
+        // 睡前的连接可能尚未超时，不能依赖它的长时 guard 覆盖重连窗口。
+        if let Some(guard) = self.hold_awake(self.timings.receiver_awake) {
+            self.dark_wake = Some(guard);
+            log::info!("网络唤醒，短时保持唤醒等待重连");
         }
-        self.dark_wake = self.hold_awake(self.timings.receiver_awake);
     }
 
     /// 每个参与者在独立线程里打包并排队发送，不阻塞交棒。

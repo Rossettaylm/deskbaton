@@ -210,9 +210,11 @@ pub trait Waker: Send + Sync {
 
 - 前提：「唤醒以供网络访问」开启（`pmset womp 1`），入睡前内核有 `MAGICWAKE en0` 断言。airportd 的「WoW is not active」不代表收不到魔术包，不作判据。
 - 目标 MAC：`en0` 当前在用的地址。启用私有 Wi-Fi 地址时它不等于硬件地址，所以由 agent 在 `hello.wol_mac` 上报承载该连接的网卡当前 MAC，对端写入设备档案；配置里的 `peers[].wol_mac` 只作兜底。该网络的私有地址须为「固定」，「轮换」会让档案里的地址失效。
-- 发送：同时发往 `255.255.255.255`、本机各网卡的子网广播和对端最后已知的单播 IP（取自设备档案）的 UDP 9。
+- 发送：已知对端 IPv4 匹配直连网段时，绑定最长前缀匹配的本机地址，只向受限广播、该子网广播和对端 IP 的 UDP 9 发包。无匹配时只广播，跳过回环和点对点隧道。共三轮，间隔 500 ms。首轮同步发送，agent 在后台补发，CLI 等待发完。发送结果只说明本地 UDP 提交情况。Mac 仍须通过配对握手并返回 ready 才切屏，Windows 保持原离线策略。
+- macOS 的完整唤醒通知可能晚于暗唤醒。收到系统将睡眠通知后，记录 `kern.waketime`，仅在等待完整唤醒期间每秒检查一次。每次时间戳改变时检查原因，完整唤醒时再检查并停止轮询。启动、取消睡眠和重复通知不得重放旧原因。见[双端调研](../../research/2026-12-18-sleep-wake.md)。
 - 魔术包只把 Mac 唤到暗唤醒。平台在醒来时读 `kern.wakereason`，含 `wifibt` 则发 `Event::NetworkWake`：协调器立刻 `wake_display` 并短时 `stay_awake`，等对端心跳后并入「对端在线」长时 guard。
 - 系统约每 15 分钟会因 `rtc` 定时任务暗唤醒一次，持续几十秒后自行睡回。agent 不能把醒来本身当作交棒信号，也不为 `rtc` 发 `NetworkWake`。
+- 旧连接在网络唤醒后才被判离线时，短时 guard 仍须覆盖重连窗口。只有新握手建立长时 guard 后才提前释放短时 guard。
 
 USB-C 链路上的 KVM 键盘、蓝牙 HID 两条路径不再作为 M0 必测项。
 
@@ -331,7 +333,7 @@ pub enum Event { Hotkey, PeerOnline(PeerInfo), PeerOffline(DeviceId),
 
 1. A 检查 B 的心跳。
 2. B 离线时，A 运行唤醒链。B 是 Windows / Linux / 其它：有输入源编码就立刻 `set_input`，不等 `ready` / `taken`，超时不切回（见 `2026-10-18-offline-switch-design.md`）。B 是 Mac 或档案里还没有 `platform`：结果为 `Sent` 就等 B 的心跳（最多 30 秒）；结果为 `NeedsUser` 就弹通知并结束。
-3. B 上线（或被唤醒）后，A 立即发 `prepare`（上一步已经直接切走的除外）。
+3. B 上线（或被唤醒）后，A 立即发 `prepare`（上一步已经直接切走的除外）。合盖 Mac 醒来时可能仍持有睡前连接，导致前几次新握手后立即断开。仅在离线唤醒发起的交棒中，若发送准备消息失败或收到 `ready` 前断线，A 在原 30 秒窗口内等同一目标重新上线，用新交棒 ID 再准备。不得延长窗口、重复发 WoL 或接受旧 ID 的回包。切屏前复核 A 仍持棒。解除配对、明确拒绝和准备超时结束本次请求，切屏后沿用原确认与回退逻辑。
 4. B 收到 `prepare` 后先 `stay_awake(60s)`（叠在「对端在线」长时 guard 上，不是唯一挡板），再调用 `wake_display()`，回 `ready`。A 等 `ready` 最多 3 秒。B 正在交棒或自己持棒时回 `abort`。
 5. A 调用 `input.release(B)`，再按 `stay_awake_until` 同步保持唤醒（`peer_offline` 下对端已在线则长时 guard 早已持有；`duration` 从此时计时）。
    同时并行调用各交棒参与者的 `pack`，经数据通道发给 B，不等待传输完成。
@@ -403,6 +405,8 @@ wol_mac = "aa:bb:cc:dd:ee:ff"
   1. 合盖 Mac 切到 Windows 后，5 分钟内切回，不需要开盖；
   2. 合盖 Mac 切走并睡眠超过 1 小时后，从 Windows 交棒，Mac 被唤醒并接管键鼠，不需要开盖；
   3. Windows 睡眠时从 Mac 切过去，WoL 生效；
+     - 免切屏联调分别记录 Windows S3 和 Mac 合盖接电的入睡、对端发送时间、系统唤醒来源、30 秒内配对重连及 guard 释放后的状态。Mac 另检查暗唤醒转完整唤醒，排除定时维护、开盖及手动干预。该项与真实切屏、KVM 和长睡验收分开。
+     - 真实切屏时先让 Windows 接管画面和 USB 键鼠，再让合盖接电的 Mac 真睡。Windows 面板只点一次离线 Mac，核对唤醒、重连、双方持棒状态、DDC 输入源、键鼠迁移，最后确认实际画面与键鼠操作。
   4. 关闭 Mac 上的 agent 后，系统睡眠策略恢复正常；
   5. 在 Windows 复制一段文字和一张截图，Mac 在线时立刻能粘贴、不必先切换；从密码管理器复制的密码不会被同步。
 
