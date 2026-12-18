@@ -399,8 +399,10 @@ wol_mac = "aa:bb:cc:dd:ee:ff"
 - **baton-core**：用假实现驱动协调器和唤醒链，覆盖正常交棒、各类超时、掉线、唤醒失败、并发热键。
 - **baton-net**：分帧编解码单测；`mux` 调度单测（大数据传输期间控制帧的等待不超过一个块）；两个 agent 在本机回环地址上跑通配对、心跳、交棒消息和一次剪贴板 transfer。
 - **baton-clipboard**：用假的 `ClipboardAccess` 测防回传、超限跳过、敏感内容跳过。
-- **CI**：macOS / Windows / Linux 三平台跑 `fmt`、`clippy -D warnings`、`test`（Linux 排除 `baton-gui`）。`main` 或手动触发时，Mac / Windows 再打安装包（`.dmg` / NSIS），见 `2026-10-18-installer-design.md`。不上传裸 exe。
-- **Windows 自验**（不必换机器）：Mac 上 `scripts/check-windows.sh` 用 cargo-xwin 对 `x86_64-pc-windows-msvc` 跑 clippy；`scripts/verify-ci.sh` 把工作区快照强推到 `agent/verify-<分支>` 并等 CI，`--pack` 时再打安装包，Windows runner 上由 `scripts/smoke-windows.ps1` 静默安装、检查 HKCU Run 键、启动确认安装版、静默卸载并检查清理。agent 分支的运行互相取消，`main` 不受影响。DDC、配对、剪贴板等需要显示器或对端的行为不在此覆盖。
+- **本地开发**：日常迭代跑受影响的测试。Mac 可用 `scripts/windows-dev.sh verify` 交叉编译、部署到已登录的 Windows 开发槽并做隔离回环，无需推送。真实切屏单独验收。提交用 `scripts/ship.sh` 执行本机检查并推送，不触发手动打包。
+- **CI**：普通 `main` 代码推送只在 Windows 上跑 fmt、clippy 和测试。PR 和发布 tag 跑 Windows、macOS、Linux（Linux 排除 `baton-gui`）。仅改根目录 Markdown 或 docs 下文档的推送和 PR 跳过。手动 CI 可选 Windows 或全平台。开发分支和 PR 只保留最新同类任务。
+- **按需验证**：`scripts/verify-ci.sh` 将工作区快照推到专用 agent 分支，显式选择 Windows 检查（默认）、全平台检查（`--full`）或仅安装包（`--pack [windows|macos|all]`），Windows 验证包跑安装冒烟。相同分支、相同构建输入与验证范围复用正在运行的任务或产物仍有效的成功结果。失败、取消、产物失效或显式 `--force` 时重跑。正式发布独立验证 tag 所指提交。
+- **发布**：Pack 只接受手动构建和版本 tag。只有推送版本 tag 才能创建 Release，先复用 CI 工作流做完整检查，成功后再创建 Release 并对两端更新包签名。手动出包不发版。
 - **硬件验收清单**（手动）：
   1. 合盖 Mac 切到 Windows 后，5 分钟内切回，不需要开盖；
   2. 合盖 Mac 切走并睡眠超过 1 小时后，从 Windows 交棒，Mac 被唤醒并接管键鼠，不需要开盖；

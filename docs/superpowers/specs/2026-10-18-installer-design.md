@@ -4,7 +4,7 @@
 
 主设计见 `2026-10-16-deskbaton-design.md`，开机自启见 `2026-10-17-panel-settings-design.md`。冲突时以本文为准。
 
-修订（2026-10-18）：tag `vX.Y.Z` 发 GitHub Release 供程序内更新；`main` 推送仍只上传 7 天 artifact。安装包文件名随 workspace 版本。见 `2026-10-18-in-app-update-design.md`，冲突时以该文为准。
+修订（2026-10-18）：tag `vX.Y.Z` 发 GitHub Release 供程序内更新；`main` 推送不打包。安装包文件名随 workspace 版本。见 `2026-10-18-in-app-update-design.md`，冲突时以该文为准。
 
 修订（2026-10-19）：Windows 当前用户安装的实际落点是 `%LOCALAPPDATA%\DeskBaton\`。Tauri 2.12 NSIS 在 `installMode = currentUser` 时把 `$INSTDIR` 设为 `$LOCALAPPDATA\${PRODUCTNAME}`，不经过 `Programs`。安装器不改目录。程序内更新不靠这个路径决定是否可检查。
 
@@ -22,7 +22,7 @@ Mac 和 Windows 用各自的安装包装上 DeskBaton。CI 构建并上传这两
 - Windows：NSIS 当前用户安装器
 - 安装或首次启动预置登录自启
 - Mac 安装版用 `SMAppService` 登记特权助手，替换手跑 `deskbaton-cli sleep-helper install`
-- CI：`check` 仍三平台跑测试；新增 Mac / Windows 的 `pack`，上传安装包
+- CI：日常只检查 Windows，PR 和正式发版做三平台检查，安装包按需构建
 - 删掉 `windows-build.yml` 的裸 exe 产物
 
 **不做**
@@ -102,17 +102,17 @@ macOS 没有卸载程序。用户把 `DeskBaton.app` 丢进废纸篓。丢进废
 
 ## 6. CI
 
-`ci.yml` 的 `check` 不变：`push` / `pull_request`，三平台 `fmt`、`clippy -D warnings`、`test`；Linux `--exclude baton-gui`。
+`ci.yml` 的 `check` 按主设计第 9 节选择平台。正式发版从 Pack 调用同一提交的三平台检查。
 
 新建 `.github/workflows/pack.yml`：
 
 | | |
 |---|---|
-| 触发 | `main` 的 `push`；`workflow_dispatch`；tag `vX.Y.Z`（Release 见程序内更新设计） |
+| 触发 | `workflow_dispatch` 可选单端或双端；推送 tag `vX.Y.Z`（Release 见程序内更新设计） |
 | 不触发 | pull request |
 | 矩阵 | `macos-latest` → `--bundles dmg`（aarch64）；`windows-latest` → `--bundles nsis`（x64）。tag 发更新通道时 Mac 改为 `--bundles dmg,app`，见程序内更新设计第 6 节 |
 | 构建 | `tauri-apps/tauri-action`，`projectPath` 为 `crates/baton-gui` |
-| 上传 | `main` / 手动：第 3 节两个文件名，保留 7 天；tag：另发 GitHub Release |
+| 上传 | 手动：按第 3 节文件名上传所选平台，保留 7 天；tag：另发 GitHub Release |
 
 `check` 未通过不阻止手动 `workflow_dispatch` 出包。PR 不打包。
 
@@ -159,7 +159,7 @@ crates/baton-macos-sys/native             SMAppService 登记 / 查询 / 注销
 **CI**
 
 - `check`：现有命令不变。
-- `pack`：`main` 或手动触发后，两个 artifact 文件名与第 3 节一致。
+- `pack`：手动构建只上传指定平台的安装包，artifact 文件名与第 3 节一致。
 
 **手动验收**
 

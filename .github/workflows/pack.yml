@@ -1,25 +1,38 @@
 name: Pack
+run-name: Pack / ${{ github.event_name == 'push' && github.ref_name || inputs.platform }}
 
 on:
   push:
-    branches: [main]
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 安装包平台
+        type: choice
+        options: [all, windows, macos]
+        default: all
 
-# 只合并 agent 验证分支上的运行，其余各跑各的。
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ startsWith(github.ref, 'refs/heads/agent/') && format('pack-{0}', github.ref) || github.run_id }}
-  cancel-in-progress: true
+  group: pack-${{ github.ref }}-${{ inputs.platform || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  check:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
   # 两个打包 job 同时 createRelease 时，后到的会收到 already_exists。
   # 这里先建好；打包 job 只传 releaseId 上传。非 tag 跳过，不挡住日常打包。
   release:
-    if: github.ref_type == 'tag'
+    needs: check
+    if: github.event_name == 'push' && needs.check.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -57,22 +70,18 @@ jobs:
 
   pack:
     needs: release
-    if: ${{ !cancelled() && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped')) }}
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            bundle: dmg
-            updater_bundles: dmg,app
-            artifact_suffix: macos-aarch64.dmg
-          - os: windows-latest
-            bundle: nsis
-            updater_bundles: nsis
-            artifact_suffix: windows-x64-setup.exe
+        os: ${{ fromJSON(inputs.platform == 'windows' && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      BUNDLE: ${{ matrix.os == 'macos-latest' && 'dmg' || 'nsis' }}
+      UPDATER_BUNDLES: ${{ matrix.os == 'macos-latest' && 'dmg,app' || 'nsis' }}
+      ARTIFACT_SUFFIX: ${{ matrix.os == 'macos-latest' && 'macos-aarch64.dmg' || 'windows-x64-setup.exe' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -80,23 +89,10 @@ jobs:
       - name: Read version
         id: ver
         shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           version=$(awk '/^\[workspace.package\]/{p=1;next} /^\[/{p=0} p && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            tag="${GITHUB_REF_NAME#v}"
-            if [ "$tag" != "$version" ]; then
-              echo "tag ${GITHUB_REF_NAME} 与 workspace version ${version} 不一致" >&2
-              exit 1
-            fi
-            if [ -z "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
-              echo "缺少 TAURI_SIGNING_PRIVATE_KEY" >&2
-              exit 1
-            fi
-          fi
       - name: Prepare macOS helper
         if: runner.os == 'macOS'
         run: |
@@ -113,21 +109,21 @@ jobs:
           $j.bundle.externalBin = @()
           $j | ConvertTo-Json -Depth 20 | Set-Content $conf
       - uses: tauri-apps/tauri-action@v0
-        if: github.ref_type != 'tag'
+        if: github.event_name == 'workflow_dispatch'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: crates/baton-gui
-          args: --bundles ${{ matrix.bundle }}
+          args: --bundles ${{ env.BUNDLE }}
       - uses: tauri-apps/tauri-action@v0
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: crates/baton-gui
-          args: '--bundles ${{ matrix.updater_bundles }} --config {"bundle":{"createUpdaterArtifacts":true}}'
+          args: '--bundles ${{ env.UPDATER_BUNDLES }} --config {"bundle":{"createUpdaterArtifacts":true}}'
           tagName: ${{ github.ref_name }}
           releaseId: ${{ needs.release.outputs.id }}
           releaseName: DeskBaton ${{ github.ref_name }}
@@ -136,10 +132,10 @@ jobs:
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
       - name: Require updater signature
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push'
         shell: bash
         run: |
-          if [ "${{ matrix.bundle }}" = "dmg" ]; then
+          if [ "${{ env.BUNDLE }}" = "dmg" ]; then
             sig=$(find target/release/bundle/macos crates/baton-gui/target/release/bundle/macos \
               -name '*.app.tar.gz.sig' 2>/dev/null | head -n 1 || true)
           else
@@ -154,7 +150,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          if [ "${{ matrix.bundle }}" = "dmg" ]; then
+          if [ "${{ env.BUNDLE }}" = "dmg" ]; then
             src=$(find target/release/bundle/dmg crates/baton-gui/target/release/bundle/dmg \
               -name '*.dmg' 2>/dev/null | head -n 1 || true)
           else
@@ -162,16 +158,16 @@ jobs:
               -name '*.exe' 2>/dev/null | head -n 1 || true)
           fi
           test -n "$src"
-          if [ "${{ matrix.bundle }}" = "dmg" ]; then
+          if [ "${{ env.BUNDLE }}" = "dmg" ]; then
             bash scripts/check-sleep-helper.sh "$src"
           fi
-          cp "$src" "dist/DeskBaton-${{ steps.ver.outputs.version }}-${{ matrix.artifact_suffix }}"
+          cp "$src" "dist/DeskBaton-${{ steps.ver.outputs.version }}-${{ env.ARTIFACT_SUFFIX }}"
+      - name: Smoke test installer
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: scripts/smoke-windows.ps1 -Installer "dist/DeskBaton-${{ steps.ver.outputs.version }}-${{ env.ARTIFACT_SUFFIX }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: DeskBaton-${{ steps.ver.outputs.version }}-${{ matrix.artifact_suffix }}
-          path: dist/DeskBaton-${{ steps.ver.outputs.version }}-${{ matrix.artifact_suffix }}
+          name: DeskBaton-${{ steps.ver.outputs.version }}-${{ env.ARTIFACT_SUFFIX }}
+          path: dist/DeskBaton-${{ steps.ver.outputs.version }}-${{ env.ARTIFACT_SUFFIX }}
           retention-days: 7
-      - name: Smoke test installer
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/agent/')
-        shell: pwsh
-        run: scripts/smoke-windows.ps1 -Installer "dist/DeskBaton-${{ steps.ver.outputs.version }}-${{ matrix.artifact_suffix }}"

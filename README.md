@@ -35,11 +35,34 @@ cargo test --workspace
 cargo run -p baton-cli -- --help
 ```
 
+### 验证与发布
+
+日常开发只跑本地测试和需要的真机回归。提交用 `scripts/ship.sh "fix: 中文标题"`，脚本会检查、提交并推送当前工作区。普通 main 推送只跑 Windows CI，PR 跑三平台；仅改根目录 Markdown 和 `docs/` 时跳过。推送匹配工作区版本的 `vX.Y.Z` tag 才会在三平台检查通过后创建 Release、签名并发布。
+
+以下命令按需使用。每次只选一项，会把工作区（含未提交改动）同步到远端 `agent/verify-<分支>`。
+
+| 命令 | 云端执行内容 |
+| --- | --- |
+| `scripts/verify-ci.sh` | Windows 原生检查、测试和开发版 exe |
+| `scripts/verify-ci.sh --full` | Windows、macOS、Linux 检查和测试，附 Windows 开发版 exe |
+| `scripts/verify-ci.sh --pack windows` | Windows 安装包及安装冒烟 |
+| `scripts/verify-ci.sh --pack macos` | Mac DMG、签名和睡眠助手检查 |
+| `scripts/verify-ci.sh --pack` | 分别执行上面两项打包验证，等同于 `--pack all` |
+
+同一验证分支上，仅文档变化可沿用原快照。相同范围的运行仍在进行时直接等待；已成功且产物有效时返回原链接。末尾加 `--force` 可重新运行。开发版保留 3 天，安装包保留 7 天。手动打包不创建 Release。
+
 ### 免切屏回归
 
 本机用 `cargo run -p baton-agent -- --lab` 启动两个隔离的 agent，在另一终端运行 `cargo run -p baton-cli -- debug --lab test`。可用 `status` 查询状态、`quit` 退出。测试会走真实 TLS、双向交棒和文件传输，显示器、电源、剪贴板使用模拟实现。
 
 Windows 需已登录桌面，Mac 通过已验证主机密钥的 SSH 别名连接（默认 `deskbaton-win`，可设 `DESKBATON_SSH_HOST`）。安装 `cargo-xwin`、LLVM 和 Rust 的 `x86_64-pc-windows-msvc` 目标后，在 Mac 运行
+
+```bash
+scripts/windows-dev.sh status
+scripts/windows-dev.sh verify
+```
+
+`verify` 一次完成交叉编译、部署、回环和面板分页测试，也可用 `verify --native` 在 Windows 编译。初始没有测试实例时会自动退出临时面板。已有测试实例时，成功保留新版本运行，失败尝试恢复原版本。若要截图或逐步排查，可分步执行
 
 ```bash
 scripts/windows-dev.sh deploy

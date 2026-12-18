@@ -11,7 +11,7 @@
 
 ## Windows 开发流程
 
-`scripts/windows-dev.sh deploy` 默认复用 Mac 的 cargo-xwin 缓存构建两个 exe。实测 Windows 首次获取 crates.io 索引很慢，可使用 `deploy --native` 显式在目标机编译，也能传入 CI 产物目录。通过 SSH 和 SCP 在登录用户的专用目录部署，使用独立的交互式任务启动带 `--lab` 的开发面板。按可执行文件路径、进程和桌面会话确认启动，不能仅凭任务已提交判断成功。保留上一版开发二进制，部署失败回退。只截取测试 WebView，在 Mac 收集结果，不捕获整块桌面。发布与安装验证沿用 `scripts/verify-ci.sh --pack` 的安装包与冒烟测试。
+`scripts/windows-dev.sh deploy` 默认复用 Mac 的 cargo-xwin 缓存构建两个 exe。实测 Windows 首次获取 crates.io 索引很慢，可使用 `deploy --native` 显式在目标机编译，也能传入 CI 产物目录。通过 SSH 和 SCP 在登录用户的专用目录部署，使用独立的交互式任务启动带 `--lab` 的开发面板。按可执行文件路径、进程和桌面会话确认启动，不能仅凭任务已提交判断成功。保留上一版开发二进制，部署失败回退。只截取测试 WebView，在 Mac 收集结果，不捕获整块桌面。一键回归用 `scripts/windows-dev.sh verify [--native]`，在同一个 Windows 操作锁中部署和测试。已有 lab 时保留运行状态，测试失败时恢复原运行版本。没有 lab 时测试后关闭临时面板。安装验证按需运行 `scripts/verify-ci.sh --pack windows`。
 
 ## 显式硬件模式
 

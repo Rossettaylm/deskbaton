@@ -1,6 +1,6 @@
 ﻿param(
     [Parameter(Mandatory)]
-    [ValidateSet('status','build','deploy','install','restart','test','logs','show','screenshot','hide','rollback','stop','live','arm')]
+    [ValidateSet('status','build','deploy','install','verify','verify-bin','restart','test','logs','show','screenshot','hide','rollback','stop','live','arm')]
     [string]$Action,
     [ValidateSet('handoff','devices','local')]
     [string]$Tab = 'handoff',
@@ -169,11 +169,11 @@ function Invoke-LabDeployment {
         Get-Content (Join-Path $lab 'logs\deskbaton.log') -Tail 100 -Encoding UTF8
         return
     }
-    if ($Action -in @('install','build','deploy')) {
+    if ($Action -in @('install','build','deploy','verify','verify-bin')) {
         $stage = Expand-LabBundle
         try {
             $bin = $stage
-            if ($Action -ne 'install') {
+            if ($Action -notin @('install','verify-bin')) {
                 Build-LabPanel $stage
                 $bin = Join-Path $root 'target\debug'
                 if ($Action -eq 'build') { return }
@@ -221,13 +221,18 @@ function Invoke-LabDeployment {
     if ($running) { Stop-LabPanel $current }
     try {
         $state = Start-LabPanel $target
+        $verify = $Action -in @('verify','verify-bin')
+        if ($verify) {
+            $result = Test-LabPanel $target
+            if (-not $running) { Stop-LabPanel $target }
+        }
         Set-Content -Path $marker -Value $next -Encoding ASCII
-        $state | ConvertTo-Json -Depth 5
+        if ($verify) { $result } else { $state | ConvertTo-Json -Depth 5 }
     } catch {
         $failure = $_
-        if ($running -and $current -ne $target) {
+        if ($current -ne $target) {
             Stop-LabPanel $target
-            Start-LabPanel $current | Out-Null
+            if ($running) { Start-LabPanel $current | Out-Null }
         }
         throw $failure
     }

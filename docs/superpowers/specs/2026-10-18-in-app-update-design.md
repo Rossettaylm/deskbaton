@@ -14,7 +14,7 @@
 
 ## 1. 目标
 
-面板能自己发现 GitHub 上的新版本；用户确认后下载、验签、覆盖安装并重启。不按安装路径或开发版跳过。日常 `main` 推送仍只打 7 天 artifact，不进更新通道。
+面板能自己发现 GitHub 上的新版本；用户确认后下载、验签、覆盖安装并重启。不按安装路径或开发版跳过。日常 `main` 推送不打包，不进更新通道。
 
 ## 2. 范围
 
@@ -106,8 +106,8 @@
 
 | 触发 | 做什么 |
 |---|---|
-| `main` 推送、`workflow_dispatch` | 上传 7 天 artifact，不发 GitHub Release |
-| 推送 tag `vX.Y.Z`（`v` + 三段数字） | tag 去掉 `v` 后必须等于 workspace `version`；单独 job 先创建已发布的 Release（已存在则复用）；打包 job 传入 `releaseId`，只签名并上传。同一 Release 挂 `.dmg`、NSIS、`latest.json`，不当草稿 |
+| `workflow_dispatch` | 按所选平台上传 7 天 artifact，不发 GitHub Release |
+| 推送 tag `vX.Y.Z`（`v` + 三段数字） | 先通过同一提交的三平台检查，tag 去掉 `v` 后必须等于 workspace `version`；单独 job 先创建已发布的 Release（已存在则复用）；打包 job 传入 `releaseId`，只签名并上传。同一 Release 挂 `.dmg`、NSIS、`latest.json`，不当草稿 |
 
 安装包文件名带 workspace 版本，不再写死 `0.0.1`。Windows 更新清单优先 NSIS。Linux 仍不打包。
 
@@ -176,7 +176,7 @@ Cargo.toml                          tauri-plugin-updater（MIT / Apache-2.0，�
 
 ## 9. 对既有设计的修订
 
-- 安装器第 2 节「不做 GitHub Release」删除；改为 tag `vX.Y.Z` 发 Release，见本文第 5 节。`main` 推送仍只上传 7 天 artifact。
+- 安装器第 2 节「不做 GitHub Release」删除；改为 tag `vX.Y.Z` 发 Release，见本文第 5 节。`main` 推送不打包。
 - 安装器第 3 节文件名随 workspace 版本，不再写死 `0.0.1`。
 - 安装器第 6 节：`pack.yml` 增加 tag 触发；「不建 GitHub Release」删除。
 - 面板设置第 4 节：本机卡片加「版本」行，见本文第 4 节。

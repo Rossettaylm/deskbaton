@@ -88,6 +88,27 @@ mod tests {
     }
 
     #[test]
+    fn only_release_tags_require_checks_before_packaging() {
+        let ci = include_str!("../../../.github/workflows/ci.yml");
+        let pack = include_str!("../../../.github/workflows/pack.yml");
+        assert!(ci.contains("branches: [main]"));
+        assert!(ci.contains("workflow_call:"));
+        assert!(ci.contains("github.ref_type == 'tag'"));
+        assert!(ci.contains("github.event_name == 'pull_request'"));
+        assert!(ci.contains("inputs.scope == 'full'"));
+        assert!(ci.contains(r#"|| '["windows-latest"]'"#));
+        assert!(!pack.contains("branches:"));
+        assert!(pack.contains("uses: ./.github/workflows/ci.yml"));
+        assert!(pack.contains("needs: check"));
+        assert!(pack.contains("github.event_name == 'push' && needs.check.result == 'success'"));
+        assert!(pack.contains(
+            "github.event_name == 'workflow_dispatch' && needs.release.result == 'skipped'"
+        ));
+        assert!(pack.contains("inputs.platform == 'windows'"));
+        assert!(pack.contains("inputs.platform == 'macos'"));
+    }
+
+    #[test]
     fn pack_workflow_builds_named_installers() {
         let yml = include_str!("../../../.github/workflows/pack.yml");
         assert!(yml.contains("workflow_dispatch"));
@@ -117,10 +138,10 @@ mod tests {
             "产物在 workspace target 下；find 缺目录时不能让 pipefail 失败"
         );
         assert!(
-            yml.contains("updater_bundles: dmg,app"),
+            yml.contains("UPDATER_BUNDLES:") && yml.contains("dmg,app"),
             "tag 时 Mac 必须打 app，否则没有 .app.tar.gz，latest.json 缺 darwin-aarch64"
         );
-        assert!(yml.contains("matrix.updater_bundles"));
+        assert!(yml.contains("env.UPDATER_BUNDLES"));
         assert!(
             yml.contains(".app.tar.gz.sig") && yml.contains("tag 构建缺少更新器签名"),
             "缺签名时 tag job 必须失败，不能静默跳过 latest.json"
@@ -131,8 +152,9 @@ mod tests {
         );
         assert!(
             yml.contains("scripts/smoke-windows.ps1")
-                && yml.contains("startsWith(github.ref, 'refs/heads/agent/')"),
-            "agent 验证分支上必须跑 Windows 安装冒烟测试"
+                && yml
+                    .contains("runner.os == 'Windows' && github.event_name == 'workflow_dispatch'"),
+            "手动 Windows 构建必须跑安装冒烟测试"
         );
         let smoke = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/smoke-windows.ps1");

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-	echo '用法：scripts/windows-dev.sh status | build [--native] | deploy [--native|Windows 二进制目录] | restart | test | logs | show [handoff|devices|local] | screenshot [handoff|devices|local] | hide | rollback | stop | roundtrip --hardware' >&2
+	echo '用法：scripts/windows-dev.sh status | verify [--native] | build [--native] | deploy [--native|Windows 二进制目录] | restart | test | logs | show [handoff|devices|local] | screenshot [handoff|devices|local] | hide | rollback | stop | roundtrip --hardware' >&2
 	exit 2
 }
 
@@ -20,8 +20,9 @@ case "$action" in
 		tab=${2:-handoff}
 		case "$tab" in handoff|devices|local) ;; *) usage ;; esac
 		;;
-	build|deploy)
+	build|deploy|verify)
 		[[ $# -le 2 ]] || usage
+		if [[ $action == verify && $# == 2 && $2 != --native ]]; then usage; fi
 		if [[ $# == 1 ]]; then
 			export PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
 			if command -v brew >/dev/null; then
@@ -30,14 +31,14 @@ case "$action" in
 			export CARGO_TARGET_DIR="$PWD/target/xwin"
 			CARGO_PROFILE_DEV_DEBUG=0 cargo xwin build --locked --target x86_64-pc-windows-msvc -p baton-gui -p baton-cli
 			[[ $action == build ]] && exit 0
-			set -- deploy "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/debug"
+			set -- "$action" "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/debug"
 		fi
 		if [[ $2 != --native ]]; then
-			[[ $action == deploy ]] || usage
+			[[ $action == deploy || $action == verify ]] || usage
 			for name in deskbaton-cli.exe deskbaton-gui.exe; do
 				[[ -f "$2/$name" && ! -L "$2/$name" ]] || { echo "缺少普通文件 $2/$name" >&2; exit 2; }
 			done
-			action=install
+			if [[ $action == verify ]]; then action=verify-bin; else action=install; fi
 		fi
 		;;
 	*) usage ;;
@@ -49,18 +50,18 @@ remote() {
 
 bundle=none
 case "$action" in
-	build|deploy|install)
+	build|deploy|install|verify|verify-bin)
 		bundle=$(mktemp)
 		trap 'rm -f "$bundle"' EXIT
 		export COPYFILE_DISABLE=1
-		if [[ $action == install ]]; then
+		if [[ $action == install || $action == verify-bin ]]; then
 			tar -cf "$bundle" -C "$2" deskbaton-gui.exe deskbaton-cli.exe
 		else
-			git ls-files --cached --others --exclude-standard -z -- Cargo.toml Cargo.lock .github/workflows/pack.yml crates |
+			git ls-files --cached --others --exclude-standard -z -- Cargo.toml Cargo.lock .github/workflows/ci.yml .github/workflows/pack.yml crates |
 				while IFS= read -r -d '' path; do
 					[[ -f "$path" && ! -L "$path" ]] || continue
 					case "$path" in
-						Cargo.*|.github/workflows/pack.yml|crates/*/Cargo.toml|crates/*/build.rs|crates/*/src/*.rs|crates/*/tests/*.rs|crates/*/native/*.[chm]|crates/baton-gui/Info.plist|crates/baton-gui/tauri.conf.json|crates/baton-gui/capabilities/*.json|crates/baton-gui/icons/*.png|crates/baton-gui/icons/*.ico|crates/baton-gui/ui/*.html|crates/baton-gui/ui/*.js|crates/baton-gui/ui/*.css|crates/baton-gui/ui/fonts/*.woff2|crates/baton-gui/windows/*.nsh)
+						Cargo.*|.github/workflows/ci.yml|.github/workflows/pack.yml|crates/*/Cargo.toml|crates/*/build.rs|crates/*/src/*.rs|crates/*/tests/*.rs|crates/*/native/*.[chm]|crates/baton-gui/Info.plist|crates/baton-gui/tauri.conf.json|crates/baton-gui/capabilities/*.json|crates/baton-gui/icons/*.png|crates/baton-gui/icons/*.ico|crates/baton-gui/ui/*.html|crates/baton-gui/ui/*.js|crates/baton-gui/ui/*.css|crates/baton-gui/ui/fonts/*.woff2|crates/baton-gui/windows/*.nsh)
 							printf '%s\0' "$path" ;;
 					esac
 				done | tar -cf "$bundle" --null -T -

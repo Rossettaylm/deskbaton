@@ -57,7 +57,8 @@
   - [ ] 🔧 关机后按电源、未进桌面时从 Mac 点 Windows，立刻看到开机或登录画面
   - [ ] 🔧 人在 Mac 上超过 Windows 空闲睡眠时间，Windows 不睡，能切回去
 - [x] Windows 自验第 1 层：`scripts/check-windows.sh` 在 Mac 上用 cargo-xwin 跑 Windows 目标 clippy，`ship.sh` 在 Mac 上接入
-- [x] Windows 自验第 2 层：`scripts/verify-ci.sh [--pack]` 推工作区快照到 `agent/verify-*` 等 CI；agent 分支上 Windows 安装冒烟测试 `scripts/smoke-windows.ps1`
+- [x] 按需 CI：`scripts/verify-ci.sh` 默认只跑 Windows，`--full` 检查三平台，`--pack [windows|macos|all]` 单独打包。复用可用的同范围验证，Windows 验证包执行安装冒烟
+- [x] 最小 CI：本地 `scripts/windows-dev.sh verify` 一键回归，普通 main 推送只检查 Windows，文档跳过，PR 和正式发布跑三平台检查，取消普通提交的重复打包
 - [x] Windows 远程调试脚本（[设计](docs/superpowers/specs/2026-12-18-windows-debug-design.md)）：经 SSH 构建部署独立开发版、在登录会话里启动面板、取日志和截图、回归与回退
   - [ ] 🔧 在已配对的 Windows 真机上验收测试实例，确认不影响日常面板
   - [ ] 🔧 单独验收真实显示器的自动交棒往返与故障恢复

@@ -1,14 +1,27 @@
 name: CI
+run-name: CI / ${{ inputs.scope || (github.event_name == 'pull_request' && 'full' || 'windows') }}
 
 on:
   push:
-    branches: [main, "agent/**"]
+    branches: [main]
+    paths-ignore: ["*.md", "docs/**"]
   pull_request:
+    paths-ignore: ["*.md", "docs/**"]
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 检查范围
+        type: choice
+        options: [windows, full]
+        default: windows
+  workflow_call:
 
-# 只合并 agent 验证分支上的运行，其余各跑各的。
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ startsWith(github.ref, 'refs/heads/agent/') && format('ci-{0}', github.ref) || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.scope || 'default' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,12 +31,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-        include:
-          # Linux 不是目标平台，显示器面板依赖的 webkit2gtk 也不在默认镜像里。
-          - os: ubuntu-latest
-            cargo_args: --exclude baton-gui
+        os: ${{ fromJSON((github.ref_type == 'tag' || github.event_name == 'pull_request' || inputs.scope == 'full') && '["macos-latest","windows-latest","ubuntu-latest"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      # Linux 镜像没有面板需要的 webkit2gtk。
+      CARGO_ARGS: ${{ matrix.os == 'ubuntu-latest' && '--exclude baton-gui' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -31,8 +43,8 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace ${{ matrix.cargo_args }} --all-targets -- -D warnings
-      - run: cargo test --workspace ${{ matrix.cargo_args }}
+      - run: cargo clippy --locked --workspace ${{ env.CARGO_ARGS }} --all-targets -- -D warnings
+      - run: cargo test --locked --workspace ${{ env.CARGO_ARGS }}
       - if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/agent/')
         run: cargo build --locked -p baton-gui -p baton-cli
       - uses: actions/upload-artifact@v4
