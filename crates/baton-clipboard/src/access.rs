@@ -37,6 +37,41 @@ fn is_sensitive(formats: &[String]) -> bool {
     })
 }
 
+// Snow Shot Mini 给截图附带文件列表。只认这组图片格式，不放行普通文件预览。
+#[cfg(any(target_os = "windows", test))]
+fn is_snow_shot(formats: &[String]) -> bool {
+    const REQUIRED: &[&str] = &[
+        "PNG",
+        "CF_HDROP",
+        "SnowShotScreenshotPlacement",
+        "SnowShotScreenshotAppearance",
+    ];
+    REQUIRED
+        .iter()
+        .all(|name| formats.iter().any(|f| f == name))
+        && formats.iter().all(|f| {
+            REQUIRED.contains(&f.as_str())
+                || matches!(f.as_str(), "CF_BITMAP" | "CF_DIB" | "CF_DIBV5")
+        })
+}
+
+fn read_image(ctx: &ClipboardContext) -> Result<ClipboardRead> {
+    let image = ctx
+        .get_image()
+        .map_err(|e| Error::Clipboard(e.to_string()))?;
+    if image.is_empty() {
+        return Err(Error::Clipboard("剪贴板图片尚不可读".into()));
+    }
+    let png = image
+        .to_png()
+        .map_err(|e| Error::Clipboard(e.to_string()))?;
+    let bytes = png.get_bytes().to_vec();
+    if !bytes.is_empty() {
+        return Ok(ClipboardRead::Content(ClipboardContent::ImagePng(bytes)));
+    }
+    Ok(ClipboardRead::Empty)
+}
+
 fn has_files(ctx: &ClipboardContext, formats: &[String]) -> bool {
     ctx.has(ContentFormat::Files)
         || formats.iter().any(|s| {
@@ -64,6 +99,10 @@ pub fn file_selection() -> Result<Option<(u64, Vec<PathBuf>)>> {
         .available_formats()
         .map_err(|e| Error::Clipboard(e.to_string()))?;
     if formats.is_empty() || is_sensitive(&formats) || !ctx.has(ContentFormat::Files) {
+        return Ok(None);
+    }
+    #[cfg(target_os = "windows")]
+    if is_snow_shot(&formats) {
         return Ok(None);
     }
     #[cfg(target_os = "windows")]
@@ -128,23 +167,20 @@ impl ClipboardAccess for SystemClipboard {
         {
             return Err(Error::Clipboard("暂时无法枚举剪贴板格式".into()));
         }
-        if is_sensitive(&formats) || has_files(&ctx, &formats) {
+        if is_sensitive(&formats) {
             return Ok(ClipboardRead::Sensitive);
         }
-        if ctx.has(ContentFormat::Image) {
-            let image = ctx
-                .get_image()
-                .map_err(|e| Error::Clipboard(e.to_string()))?;
-            if image.is_empty() {
-                return Err(Error::Clipboard("剪贴板图片尚不可读".into()));
-            }
-            let png = image
-                .to_png()
-                .map_err(|e| Error::Clipboard(e.to_string()))?;
-            let bytes = png.get_bytes().to_vec();
-            if !bytes.is_empty() {
-                return Ok(ClipboardRead::Content(ClipboardContent::ImagePng(bytes)));
-            }
+        #[cfg(target_os = "windows")]
+        if is_snow_shot(&formats) {
+            return read_image(&ctx);
+        }
+        if has_files(&ctx, &formats) {
+            return Ok(ClipboardRead::Sensitive);
+        }
+        if ctx.has(ContentFormat::Image)
+            && let image @ ClipboardRead::Content(_) = read_image(&ctx)?
+        {
+            return Ok(image);
         }
         if ctx.has(ContentFormat::Text) {
             let text = ctx
@@ -193,6 +229,41 @@ impl ClipboardAccess for SystemClipboard {
 mod tests {
     use super::*;
 
+    #[test]
+    fn snow_shot_requires_both_markers_and_only_image_companions() {
+        let formats = [
+            "PNG",
+            "CF_DIB",
+            "SnowShotScreenshotPlacement",
+            "SnowShotScreenshotAppearance",
+            "CF_HDROP",
+            "CF_BITMAP",
+            "CF_DIBV5",
+        ]
+        .map(str::to_owned);
+        assert!(is_snow_shot(&formats));
+        for missing in [
+            "PNG",
+            "SnowShotScreenshotPlacement",
+            "SnowShotScreenshotAppearance",
+        ] {
+            let mut partial = formats.to_vec();
+            partial.retain(|f| f != missing);
+            assert!(!is_snow_shot(&partial));
+        }
+        for extra in [
+            "Preferred DropEffect",
+            "Shell IDList Array",
+            "CF_UNICODETEXT",
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "unknown",
+        ] {
+            let mut mixed = formats.to_vec();
+            mixed.push(extra.into());
+            assert!(!is_snow_shot(&mixed));
+        }
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     #[ignore = "仅限 Windows 非交互 Session 0 的空剪贴板"]
@@ -233,6 +304,32 @@ mod tests {
         let (id, files) = file_selection().unwrap().unwrap();
         assert_eq!(Some(id), access.revision());
         assert_eq!(files, [std::env::current_exe().unwrap()]);
+        use clipboard_rs::ClipboardContent as Item;
+        // 单像素 PNG，与附带的文件内容无关。
+        let png = vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let mixed = || {
+            vec![
+                Item::Other("PNG".into(), png.clone()),
+                Item::Files(vec![files[0].display().to_string()]),
+            ]
+        };
+        reset.0.set(mixed()).unwrap();
+        assert_eq!(access.read().unwrap(), ClipboardRead::Sensitive);
+        assert!(file_selection().unwrap().is_some());
+        let mut screenshot = mixed();
+        screenshot.push(Item::Other("SnowShotScreenshotPlacement".into(), vec![1]));
+        screenshot.push(Item::Other("SnowShotScreenshotAppearance".into(), vec![1]));
+        reset.0.set(screenshot).unwrap();
+        assert!(matches!(
+            access.read().unwrap(),
+            ClipboardRead::Content(ClipboardContent::ImagePng(_))
+        ));
+        assert!(file_selection().unwrap().is_none());
         reset
             .0
             .set_buffer(
