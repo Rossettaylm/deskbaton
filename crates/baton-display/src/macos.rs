@@ -81,6 +81,33 @@ fn confirm_brightness(requested: u16, read: VcpRead) -> Result<()> {
 pub struct MacLevels;
 
 impl Backend for MacLevels {
+    fn system_brightness(&self, display: &DisplayId) -> Result<Option<f32>> {
+        let index = index_of(display)?;
+        let mut level = 0.0;
+        // SAFETY: level 是可写的局部变量，原生函数不保留指针。
+        match unsafe { sys::deskbaton_brightness_get(index, &mut level) } {
+            sys::OK => Ok(Some(level)),
+            sys::ERR_UNIMPLEMENTED | sys::ERR_NOT_FOUND => Ok(None),
+            rc => Err(Error::Levels(format!(
+                "读取系统亮度失败（原生错误码 {rc}）"
+            ))),
+        }
+    }
+
+    fn set_system_brightness(&self, display: &DisplayId, level: f32) -> Result<()> {
+        let index = index_of(display)?;
+        // SAFETY: 显示器序号和 0–1 范围的亮度均按值传入。
+        match unsafe { sys::deskbaton_brightness_set(index, level.clamp(0.0, 1.0)) } {
+            sys::OK => Ok(()),
+            sys::ERR_UNIMPLEMENTED | sys::ERR_NOT_FOUND => {
+                Err(Error::Levels("系统亮度已不可用，请刷新面板".into()))
+            }
+            rc => Err(Error::Levels(format!(
+                "调节系统亮度失败（原生错误码 {rc}）"
+            ))),
+        }
+    }
+
     fn get_vcp(&self, display: &DisplayId, code: u8) -> Result<VcpRead> {
         get_vcp(display, code)
     }

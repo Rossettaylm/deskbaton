@@ -326,18 +326,18 @@ pub struct SliderView {
 }
 
 pub fn levels_card(view: LevelsView) -> LevelsCard {
-    let slider = |s: Slider| SliderView {
+    let slider = |s: Slider, system_label| SliderView {
         percent: s.percent,
         source: match s.source {
             Source::Ddc => "DDC",
             Source::Gamma => "软件调光",
-            Source::System => "系统音量",
+            Source::System => system_label,
         },
     };
     LevelsCard {
-        brightness: view.brightness.map(slider),
+        brightness: view.brightness.map(|s| slider(s, "系统亮度")),
         brightness_error: view.brightness_error,
-        volume: view.volume.map(slider),
+        volume: view.volume.map(|s| slider(s, "系统音量")),
         volume_error: view.volume_error,
         muted: view.muted,
     }
@@ -721,6 +721,14 @@ mod tests {
         );
         assert_eq!(card.volume.map(|v| v.source), Some("系统音量"));
         assert_eq!(card.muted, Some(true));
+        let system = levels_card(LevelsView {
+            brightness: Some(Slider {
+                percent: 50,
+                source: Source::System,
+            }),
+            ..LevelsView::default()
+        });
+        assert_eq!(system.brightness.map(|b| b.source), Some("系统亮度"));
         let ddc = levels_card(LevelsView {
             brightness: Some(Slider {
                 percent: 62,

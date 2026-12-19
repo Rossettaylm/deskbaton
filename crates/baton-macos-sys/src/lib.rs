@@ -61,6 +61,8 @@ unsafe extern "C" {
         out_len: u32,
     ) -> i32;
     pub fn deskbaton_screen_mode(display_index: u32, out: *mut RawScreenMode) -> i32;
+    pub fn deskbaton_brightness_get(display_index: u32, level: *mut f32) -> i32;
+    pub fn deskbaton_brightness_set(display_index: u32, level: f32) -> i32;
     pub fn deskbaton_audio_get(level: *mut f32, muted: *mut i32) -> i32;
     pub fn deskbaton_audio_set_level(level: f32) -> i32;
     pub fn deskbaton_audio_set_mute(muted: u32) -> i32;

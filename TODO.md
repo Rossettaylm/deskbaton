@@ -115,6 +115,7 @@
   - [x] `baton-display`：通用 Get / Set VCP 与「不支持」判定；`levels.rs` 路径选择、换算、假后端单测
   - [x] 软件调光：macOS `native/gamma.m`、Windows `SetDeviceGammaRamp`；`state.toml` 的 `dimmed_displays`，退出与启动时复原
   - [x] macOS / Windows 跟随系统默认输出调音量和静音，Mac 写亮度后回读确认，亮度和音量独立报错
+  - [x] 🔧 Mac + P275MV：显示器菜单亮度置灰时，日常版面板使用「系统亮度」。独立读到 100% → 55% → 100%，用户确认画面明显变暗并恢复。
   - [x] 面板：`read_levels` / `set_level` 与写入合并；「显示器」分页「亮度与声音」卡片
   - [ ] 🔧 设计验收清单第 1–6 项
 - [x] Windows 任务栏浮层 + 共享主题 token（[设计](docs/superpowers/specs/2026-10-18-panel-platform-chrome-design.md)）

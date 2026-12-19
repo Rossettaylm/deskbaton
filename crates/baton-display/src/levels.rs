@@ -1,4 +1,4 @@
-//! 显示器亮度经 DDC 或软件调光控制，音量与静音跟随本机默认输出。
+//! 显示器亮度经系统、DDC 或软件调光控制，音量与静音跟随本机默认输出。
 
 use std::collections::HashMap;
 
@@ -64,6 +64,12 @@ pub(crate) enum DimCurve {
 
 /// 平台相关的读写；调用方负责串行化。
 pub(crate) trait Backend: Send {
+    fn system_brightness(&self, _: &DisplayId) -> Result<Option<f32>> {
+        Ok(None)
+    }
+    fn set_system_brightness(&self, _: &DisplayId, _: f32) -> Result<()> {
+        Err(Error::Unsupported("系统亮度"))
+    }
     fn get_vcp(&self, display: &DisplayId, code: u8) -> Result<VcpRead>;
     fn set_vcp(&self, display: &DisplayId, code: u8, value: u16) -> Result<()>;
     /// 读不到这台显示器的 gamma 表时为 `None`。
@@ -78,6 +84,7 @@ pub(crate) trait Backend: Send {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrightnessPath {
+    System,
     Ddc { max: u16 },
     Gamma,
     Unsupported,
@@ -150,6 +157,9 @@ impl Levels {
                     self.read_brightness(id)?;
                 }
                 match self.brightness.get(id) {
+                    Some(BrightnessPath::System) => self
+                        .backend
+                        .set_system_brightness(id, f32::from(percent) / 100.0),
                     Some(BrightnessPath::Ddc { max }) => {
                         self.backend
                             .set_vcp(id, vcp::BRIGHTNESS, to_raw(percent, *max))
@@ -184,6 +194,18 @@ impl Levels {
     }
 
     fn read_brightness(&mut self, id: &DisplayId) -> Result<Option<Slider>> {
+        // 显示模式改变时，同一块屏幕可能获得或失去系统亮度控制。
+        if let Some(level) = self.backend.system_brightness(id)? {
+            if let Some(dimmed) = self.dimmed.get(id) {
+                self.restore(id, dimmed)?;
+                self.dimmed.remove(id);
+            }
+            self.brightness.insert(id.clone(), BrightnessPath::System);
+            return Ok(Some(Slider {
+                percent: (level.clamp(0.0, 1.0) * 100.0).round() as u8,
+                source: Source::System,
+            }));
+        }
         let path = match self.brightness.get(id) {
             Some(BrightnessPath::Unsupported) => return Ok(None),
             Some(BrightnessPath::Gamma) => return Ok(Some(self.gamma_slider(id))),
@@ -389,6 +411,8 @@ mod tests {
     }
 
     struct FakeState {
+        system_brightness: Option<f32>,
+        fail_system: bool,
         vcp: HashMap<u8, FakeVcp>,
         vcp_reads: Vec<u8>,
         vcp_writes: Vec<(u8, u16)>,
@@ -406,6 +430,8 @@ mod tests {
     impl Fake {
         fn new() -> Self {
             Self(Arc::new(Mutex::new(FakeState {
+                system_brightness: None,
+                fail_system: false,
                 vcp: HashMap::new(),
                 vcp_reads: Vec::new(),
                 vcp_writes: Vec::new(),
@@ -433,6 +459,21 @@ mod tests {
     }
 
     impl Backend for Fake {
+        fn system_brightness(&self, _: &DisplayId) -> Result<Option<f32>> {
+            let s = self.state();
+            if s.fail_system {
+                return Err(Error::Levels("读取系统亮度失败".into()));
+            }
+            Ok(s.system_brightness)
+        }
+        fn set_system_brightness(&self, _: &DisplayId, level: f32) -> Result<()> {
+            let mut s = self.state();
+            if s.fail_system {
+                return Err(Error::Levels("设置系统亮度失败".into()));
+            }
+            s.system_brightness = Some(level);
+            Ok(())
+        }
         fn get_vcp(&self, _: &DisplayId, code: u8) -> Result<VcpRead> {
             let mut s = self.state();
             s.vcp_reads.push(code);
@@ -495,6 +536,57 @@ mod tests {
 
     fn slider(percent: u8, source: Source) -> Option<Slider> {
         Some(Slider { percent, source })
+    }
+
+    #[test]
+    fn native_brightness_takes_priority_over_readable_ddc() {
+        let fake = Fake::new().vcp(vcp::BRIGHTNESS, FakeVcp::Value(66, 100));
+        fake.state().system_brightness = Some(1.0);
+        let mut levels = fake.levels();
+        assert_eq!(
+            levels.read(&display()).brightness,
+            slider(100, Source::System)
+        );
+        levels.set(&display(), Control::Brightness, 50).unwrap();
+        assert_eq!(fake.state().system_brightness, Some(0.5));
+        assert!(fake.state().vcp_reads.is_empty());
+        assert!(fake.state().vcp_writes.is_empty());
+        assert_eq!(fake.state().gamma_writes, 0);
+
+        fake.state().system_brightness = None;
+        assert_eq!(levels.read(&display()).brightness, slider(66, Source::Ddc));
+        fake.state().system_brightness = Some(0.42);
+        assert_eq!(
+            levels.read(&display()).brightness,
+            slider(42, Source::System)
+        );
+    }
+
+    #[test]
+    fn native_brightness_errors_do_not_fall_through_to_ddc() {
+        let fake = Fake::new().vcp(vcp::BRIGHTNESS, FakeVcp::Value(66, 100));
+        fake.state().system_brightness = Some(1.0);
+        let mut levels = fake.levels();
+        levels.read(&display());
+        fake.state().fail_system = true;
+        assert!(levels.set(&display(), Control::Brightness, 25).is_err());
+        assert!(levels.read(&display()).brightness_error.is_some());
+        assert!(fake.state().vcp_writes.is_empty());
+        assert!(fake.state().vcp_reads.is_empty());
+    }
+
+    #[test]
+    fn native_brightness_releases_previous_software_dimming() {
+        let fake = Fake::new();
+        let mut levels = fake.levels();
+        levels.set(&display(), Control::Brightness, 40).unwrap();
+        fake.state().system_brightness = Some(0.7);
+        assert_eq!(
+            levels.read(&display()).brightness,
+            slider(70, Source::System)
+        );
+        assert!(levels.dimmed().is_empty());
+        assert_eq!(fake.state().gamma, Some(identity(4)));
     }
 
     #[test]
