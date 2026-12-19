@@ -20,6 +20,8 @@ pub fn run_main_loop(hotkey: Hotkey, handoffs: HandoffControl) -> Result<()> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod imp {
+    use std::sync::{Arc, Mutex, Once, PoisonError, Weak};
+
     use baton_core::coordinator::HandoffControl;
     use baton_core::{Error, Result};
     use global_hotkey::hotkey::HotKey;
@@ -28,7 +30,38 @@ mod imp {
     pub type Hotkey = HotKey;
 
     pub struct Registration {
+        _binding: Arc<Binding>,
         _manager: GlobalHotKeyManager,
+    }
+
+    struct Binding {
+        id: u32,
+        request: Box<dyn Fn() + Send + Sync>,
+    }
+
+    // global-hotkey 只接受首次安装的回调。弱引用让注册释放后到达的事件失效。
+    static ACTIVE: Mutex<Weak<Binding>> = Mutex::new(Weak::new());
+
+    fn bind(id: u32, request: impl Fn() + Send + Sync + 'static) -> Arc<Binding> {
+        let binding = Arc::new(Binding {
+            id,
+            request: Box::new(request),
+        });
+        *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&binding);
+        binding
+    }
+
+    fn dispatch(event: GlobalHotKeyEvent) {
+        if event.state != HotKeyState::Pressed {
+            return;
+        }
+        let active = ACTIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade();
+        if let Some(binding) = active.filter(|binding| binding.id == event.id) {
+            (binding.request)();
+        }
     }
 
     pub fn parse(text: &str) -> Result<Hotkey> {
@@ -37,18 +70,70 @@ mod imp {
     }
 
     pub fn register(hotkey: Hotkey, handoffs: HandoffControl) -> Result<Registration> {
+        static INSTALL: Once = Once::new();
+        INSTALL.call_once(|| GlobalHotKeyEvent::set_event_handler(Some(dispatch)));
         let manager = GlobalHotKeyManager::new()
             .map_err(|e| Error::Input(format!("无法初始化全局热键：{e}")))?;
         manager
             .register(hotkey)
             .map_err(|e| Error::Input(format!("注册热键失败（可能已被其他程序占用）：{e}")))?;
-        let id = hotkey.id();
-        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-            if event.id == id && event.state == HotKeyState::Pressed {
-                let _ = handoffs.request(None);
-            }
-        }));
-        Ok(Registration { _manager: manager })
+        let binding = bind(hotkey.id(), move || {
+            let _ = handoffs.request(None);
+        });
+        Ok(Registration {
+            _binding: binding,
+            _manager: manager,
+        })
+    }
+
+    #[test]
+    fn hotkey_tracks_cancel_rebind_and_restart() {
+        use baton_core::state_file::LocalState;
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        let original = "Ctrl+Alt+Space";
+        let replacement = "Ctrl+Alt+B";
+        let (tx, rx) = mpsc::channel();
+        let listen = |text: &str, name: &'static str| {
+            let tx = tx.clone();
+            bind(parse(text).unwrap().id(), move || tx.send(name).unwrap())
+        };
+        let press = |text: &str| {
+            dispatch(GlobalHotKeyEvent {
+                id: parse(text).unwrap().id(),
+                state: HotKeyState::Pressed,
+            })
+        };
+
+        let first = listen(original, "first");
+        press(original);
+        drop(first);
+        press(original);
+        let resumed = listen(original, "cancel");
+        press(original);
+        drop(resumed);
+
+        let saved = listen(replacement, "saved");
+        LocalState::update(&path, |s| s.hotkey = Some(replacement.into())).unwrap();
+        press(original);
+        press(replacement);
+        dispatch(GlobalHotKeyEvent {
+            id: parse(replacement).unwrap().id(),
+            state: HotKeyState::Released,
+        });
+        drop(saved);
+        press(replacement);
+
+        let state = LocalState::load(&path).unwrap();
+        let _restarted = listen(state.hotkey(original), "restart");
+        press(original);
+        press(replacement);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            ["first", "cancel", "saved", "restart"]
+        );
     }
 
     #[cfg(target_os = "macos")]

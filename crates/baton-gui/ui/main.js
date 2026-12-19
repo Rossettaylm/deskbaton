@@ -359,7 +359,7 @@ async function relearnInput() {
 function settings(open, manage = false) {
   setPeerDetails(false);
   releaseTransferHeight();
-  if (recordingHotkey) cancelHotkeyRecord();
+  if (recordingHotkey) finishHotkeyRecord();
   closeMenu();
   state.removing = null;
   $("home").hidden = open;
@@ -676,39 +676,42 @@ async function startHotkeyRecord() {
     await invoke("suspend_hotkey");
   } catch (e) {
     recordingHotkey = false;
+    btn.classList.remove("recording");
+    btn.textContent = lastHotkey;
     state.notice = { tone: "err", text: String(e) };
     render();
   }
 }
 
-async function cancelHotkeyRecord() {
+async function finishHotkeyRecord(combo = "") {
   if (!recordingHotkey) return;
   recordingHotkey = false;
-  $("pref-hotkey").classList.remove("recording");
+  const btn = /** @type {HTMLButtonElement} */ ($("pref-hotkey"));
+  btn.disabled = true;
+  btn.classList.remove("recording");
+  let saved = false;
+  let error = "";
   try {
-    await invoke("resume_hotkey");
+    if (combo) {
+      lastHotkey = await invoke("set_hotkey", { hotkey: combo });
+      saved = true;
+      $("key").textContent = lastHotkey;
+      state.agent = await invoke("agent_status");
+    }
   } catch (e) {
-    state.notice = { tone: "err", text: String(e) };
+    error = String(e);
   }
-  await refreshPrefs();
-}
-
-/** @param {string} combo */
-async function commitHotkey(combo) {
-  recordingHotkey = false;
-  try {
-    const hotkey = await invoke("set_hotkey", { hotkey: combo });
-    lastHotkey = hotkey;
-    $("key").textContent = lastHotkey;
-    $("pref-hotkey").textContent = hotkey;
-    $("pref-hotkey").classList.remove("recording");
-    state.agent = await invoke("agent_status");
-    render();
-  } catch (e) {
-    state.notice = { tone: "err", text: String(e) };
-    render();
-    await cancelHotkeyRecord();
+  if (!saved) {
+    try {
+      await invoke("resume_hotkey");
+    } catch (e) {
+      error = [error, `无法恢复原热键，${e}`].filter(Boolean).join("。");
+    }
   }
+  btn.textContent = lastHotkey;
+  btn.disabled = false;
+  if (error) state.notice = { tone: "err", text: error };
+  render();
 }
 
 async function refreshWakeAdvice() {
@@ -1778,11 +1781,11 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (e.key === "Escape") {
-      cancelHotkeyRecord();
+      finishHotkeyRecord();
       return;
     }
     const combo = comboFromEvent(e);
-    if (combo) commitHotkey(combo);
+    if (combo) finishHotkeyRecord(combo);
     return;
   }
   if (e.key === "Escape") {
@@ -1814,7 +1817,7 @@ $("pref-auto-accept").addEventListener("change", saveAutoAccept);
 $("pref-receive-dir").addEventListener("click", changeReceiveDir);
 $("pref-update").addEventListener("click", onUpdateClick);
 window.addEventListener("blur", () => {
-  if (recordingHotkey) cancelHotkeyRecord();
+  if (recordingHotkey) finishHotkeyRecord();
 });
 window.addEventListener("focus", markFilesSeen);
 
