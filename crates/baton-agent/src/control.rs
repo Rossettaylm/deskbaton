@@ -34,6 +34,10 @@ pub enum Action {
     },
     Hide,
     Screenshot,
+    #[cfg(debug_assertions)]
+    Reload {
+        pid: u32,
+    },
     Test,
     Quit,
 }

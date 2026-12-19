@@ -1,11 +1,12 @@
 ﻿param(
     [Parameter(Mandatory)]
-    [ValidateSet('status','build','deploy','install','verify','verify-bin','restart','test','logs','show','screenshot','hide','rollback','stop','live','arm')]
+    [ValidateSet('status','build','deploy','install','verify','verify-bin','restart','test','logs','show','screenshot','hide','rollback','stop','live','arm','watch','stop-watch')]
     [string]$Action,
     [ValidateSet('handoff','devices','local')]
     [string]$Tab = 'handoff',
     [ValidatePattern('^(none|[0-9a-f]{64})$')]
-    [string]$Digest = 'none'
+    [string]$Digest = 'none',
+    [int]$WatchId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,7 +56,7 @@ function Start-LabPanel([string]$Slot) {
     $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     if ($existing -and ($existing.Actions.Count -ne 1 -or
         $existing.Actions[0].Execute -notin @((Join-Path $slots 'A\deskbaton-gui.exe'),(Join-Path $slots 'B\deskbaton-gui.exe')) -or
-        $existing.Actions[0].Arguments -ne '--lab')) {
+        $existing.Actions[0].Arguments -notin @('--lab','--lab --watch-ui'))) {
         throw '同名任务不属于开发面板，已停止操作'
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(6)
@@ -64,7 +65,8 @@ function Start-LabPanel([string]$Slot) {
         Start-Sleep -Milliseconds 250
         $existing = Get-ScheduledTask -TaskName $taskName
     }
-    $launch = New-ScheduledTaskAction -Execute $exe -WorkingDirectory $Slot -Argument '--lab'
+    $flags = if ($Action -eq 'watch') { '--lab --watch-ui' } else { '--lab' }
+    $launch = New-ScheduledTaskAction -Execute $exe -WorkingDirectory $Slot -Argument $flags
     $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
     Register-ScheduledTask -TaskName $taskName -Action $launch -Principal $principal -Settings $settings -Force | Out-Null
@@ -183,11 +185,20 @@ function Invoke-LabDeployment {
         Get-Content (Join-Path $lab 'logs\deskbaton.log') -Tail 100 -Encoding UTF8
         return
     }
-    if ($Action -in @('install','build','deploy','verify','verify-bin')) {
+    if ($Action -eq 'stop-watch') {
+        if ($current -and $WatchId -and (Get-LabProcess $current).Id -eq $WatchId) {
+            Stop-LabPanel $current
+        }
+        return
+    }
+    if ($Action -in @('install','build','deploy','verify','verify-bin','watch')) {
         $stage = Expand-LabBundle
         try {
             $bin = $stage
-            if ($Action -notin @('install','verify-bin')) {
+            if ($Action -eq 'watch' -and $current -and (Get-LabProcess $current)) {
+                throw '已有 Windows 测试面板在运行'
+            }
+            if ($Action -notin @('install','verify-bin','watch')) {
                 Build-LabPanel $stage
                 $bin = Join-Path $root 'target\debug'
                 if ($Action -eq 'build') { return }
@@ -241,7 +252,10 @@ function Invoke-LabDeployment {
             if (-not $running) { Stop-LabPanel $target }
         }
         Set-Content -Path $marker -Value $next -Encoding ASCII
-        if ($verify) { $result } else { $state | ConvertTo-Json -Depth 5 }
+        if ($Action -eq 'watch') {
+            Invoke-LabCommand $target @('show','handoff') | Out-Null
+            @{slot=$next;pid=$state.pid} | ConvertTo-Json -Compress
+        } elseif ($verify) { $result } else { $state | ConvertTo-Json -Depth 5 }
     } catch {
         $failure = $_
         if ($current -ne $target) {

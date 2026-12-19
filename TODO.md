@@ -61,6 +61,8 @@
 - [x] Windows 自验第 1 层：`scripts/check-windows.sh` 在 Mac 上用 cargo-xwin 跑 Windows 目标 clippy，`ship.sh` 在 Mac 上接入
 - [x] 按需 CI：`scripts/verify-ci.sh` 默认只跑 Windows，`--full` 检查 Windows 和 macOS，`--pack [windows|macos|all]` 单独打包。复用可用的同范围验证，Windows 验证包执行安装冒烟
 - [x] 最小 CI：本地 `scripts/windows-dev.sh verify` 一键回归，普通 main 推送只检查 Windows，文档跳过，PR 和正式发布检查 Windows 和 macOS，取消普通提交的重复打包
+- [x] [日常版双端更新与回滚](docs/superpowers/specs/2026-12-19-local-iteration-design.md)：本地并行构建、原位更新、失败恢复和在线校验
+- [x] 前端热更新：显式开发会话内自动刷新面板，发布版继续内嵌资源
 - [x] Windows 远程调试脚本（[设计](docs/superpowers/specs/2026-12-18-windows-debug-design.md)）：经 SSH 构建部署独立开发版、在登录会话里启动面板、取日志和截图、回归与回退
   - [ ] 🔧 在已配对的 Windows 真机上验收测试实例，确认不影响日常面板
   - [ ] 🔧 单独验收真实显示器的自动交棒往返与故障恢复
@@ -136,6 +138,7 @@
 - [x] 传输状态：失败留到收起，原路径都在可重试；部分送达不自动收起；剪贴板待发条数写在设备行
 - [x] [单页面板](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md#35-单页面板)移除分页，设置收进齿轮，保留首次连接和配对请求，兼容无共享显示器和调试入口。隔离面板覆盖首页、设置、设备管理和快捷发送连点。
 - [x] [复制文件后打开面板一键发送](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md)：复用现有传输区，核对当前文件选择和目标，点击才发，保留交棒操作与普通剪贴板行为。
+- [x] 修复快捷发送卡片被长文件名撑宽的问题。360 px 面板下摘要单行省略，展开后完整换行，发送和关闭按钮无需横滑即可操作。
 - [x] 系统右键和终端沿用已选文件，单目标后台发送不抢焦点，多目标只选一次。移除面板内先选设备再挑文件的入口。
 - [x] [正式发送命令与 Yazi 接入](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md#33-终端与-yazi直接传入本地路径)：在双平台打包流程中加入 CLI 和安装冒烟检查，支持指定已配对目标、列出设备与等待送达，区分请求受理与传输完成。
 - [x] 将会话日志初始化移入主实例，重复转发 `--send` 不截断日志。Mac 回归见 `scripts/check-macos-send.py`。

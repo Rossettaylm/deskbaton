@@ -50,13 +50,21 @@ DeskBaton（交棒）：局域网内多台电脑共用一台或多台显示器�
 - 做的过程中发现的新工作，追加到 `TODO.md` 的对应优先级，不顺手做。
 - 实测结论和设计不符时，先改设计文档和 `TODO.md`，再继续。
 
+## 默认联调流程
+
+日常迭代从 Mac 仓库根目录运行 [本地快速迭代脚本](scripts/dev.sh)，直接验证当前工作区（含未提交改动）。按改动选择最少的验证，不要求先提交、打包或等待云端 CI。详见[本地迭代设计](docs/superpowers/specs/2026-12-19-local-iteration-design.md)。
+
+1. 先跑受影响的本地测试。改部署脚本时跑 `python3 -B scripts/test_dev.py`。Mac 上可用 `scripts/check-windows.sh` 检查 Windows 目标。
+2. 调界面默认用 `scripts/dev.sh watch all` 双端隔离预览，单端用 `watch mac` 或 `watch win`。CSS 保留页面，HTML 和 JS 重载 WebView。等页面确认生效后验证实际操作，结束用 Ctrl+C 退出本次预览。Rust 或字体变更需重启预览。
+3. Windows 运行时回归先用 `scripts/windows-dev.sh status` 区分测试版和日常版，再用 `scripts/windows-dev.sh verify` 免切屏验证。隔离测试不替代日常版联调。
+4. 日常版联调先用 `scripts/dev.sh status` 核对进程和在线状态。避开文件传输、交棒和程序内升级，默认用 `scripts/dev.sh all` 并行构建并更新两端。仅影响单端时用 `scripts/dev.sh mac` 或 `scripts/dev.sh win`。更新会短暂断连，完成后复查程序摘要、原配对重连和改动涉及的实际功能。
+5. 更新失败由脚本自动恢复。恢复中断或需要撤回上次更新时，运行 `scripts/dev.sh rollback`，再用 `scripts/dev.sh status` 复核。回滚仅还原上次实际变动的程序，保留用户数据。
+
+仅用户明确要求真实切屏时才做硬件往返。汇报时区分隔离回归、日常版联调和实际硬件验收。机器专属连接信息和本地联调笔记不入库。
+
 ## 提交前
 
-按改动选择最少的验证。日常迭代不推验证快照。
-
-- 本地先跑受影响的测试。Mac 上执行 `scripts/check-windows.sh` 可检查 Windows 目标（需 LLVM、cargo-xwin 和 MSVC Rust 目标）。
-- Windows 运行时联调优先用 `scripts/windows-dev.sh status` 和 `scripts/windows-dev.sh verify`，免切屏部署并回归。仅用户明确要求真实切屏时才做硬件往返。
-- 需要云端验证才运行 `scripts/verify-ci.sh`（默认 Windows）或 `scripts/verify-ci.sh --full`（Windows 和 macOS）。安装器改动单独用 `scripts/verify-ci.sh --pack windows`、`--pack macos` 或 `--pack all`。Windows 验证包会执行安装冒烟。相同代码和范围会复用有效结果，必要时在末尾加 `--force`。
+日常迭代不推验证快照。需要云端验证才运行 `scripts/verify-ci.sh`（默认 Windows）或 `scripts/verify-ci.sh --full`（Windows 和 macOS）。安装器、睡眠助手或系统菜单注册改动单独用 `scripts/verify-ci.sh --pack windows`、`--pack macos` 或 `--pack all`。Windows 验证包会执行安装冒烟。相同代码和范围会复用有效结果，必要时在末尾加 `--force`。
 
 用户说提交时，agent 只写 Conventional Commits 信息（前缀 + 中文，如 `feat: 实现 Windows DDC 读写`），然后跑 `scripts/ship.sh`。不要自己 `git add` / `git commit` / `git push` / `gh workflow run`。
 

@@ -15,6 +15,14 @@ pub fn lab_mode() -> bool {
     *LAB.get_or_init(|| std::env::args_os().nth(1).is_some_and(|arg| arg == "--lab"))
 }
 
+pub fn watch_ui() -> bool {
+    cfg!(debug_assertions)
+        && lab_mode()
+        && std::env::args_os()
+            .nth(2)
+            .is_some_and(|arg| arg == "--watch-ui")
+}
+
 pub fn monitor() -> Option<Monitor> {
     static MONITOR: OnceLock<Monitor> = OnceLock::new();
     lab_mode().then(|| MONITOR.get_or_init(Monitor::default).clone())
@@ -69,6 +77,10 @@ pub fn start(app: &AppHandle) -> Result<()> {
                 test?;
                 result["quick_send"] = json!(true);
                 Ok(result)
+            }
+            #[cfg(debug_assertions)]
+            Action::Reload { pid } if watch_ui() && pid == std::process::id() => {
+                crate::watch::reload(&panel(&handle)?)
             }
             Action::Screenshot if lab_mode() => capture(&panel(&handle)?),
             Action::Quit if lab_mode() => {

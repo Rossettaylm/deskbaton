@@ -1,6 +1,6 @@
 //! deskbaton-gui：菜单栏 / 系统托盘里的面板，进程内运行 agent（热键、长连接、配对）。
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod agent;
 mod bundle_config;
@@ -14,6 +14,8 @@ mod prefs;
 mod startup;
 mod update;
 mod view;
+#[cfg(debug_assertions)]
+mod watch;
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -149,6 +151,10 @@ fn main() -> ExitCode {
     if debug::lab_mode() {
         context.config_mut().identifier.push_str(".lab");
     }
+    #[cfg(debug_assertions)]
+    if debug::watch_ui() {
+        context.assets = Box::new(watch::LiveAssets::new(context.assets));
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             match files::send_args(&argv) {
@@ -259,6 +265,7 @@ fn main() -> ExitCode {
         .on_window_event(|window, event| {
             if window.label() == PANEL
                 && matches!(event, WindowEvent::Focused(false))
+                && !debug::watch_ui()
                 && !window
                     .state::<files::FilesUi>()
                     .picking

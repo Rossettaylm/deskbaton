@@ -51,6 +51,23 @@ cargo test --workspace
 cargo run -p baton-cli -- --help
 ```
 
+### 本地快速迭代
+
+从 Mac 仓库根目录运行。只预览界面用 `watch`，想让两台电脑日常使用当前代码就运行 `all`。支持未提交改动，不触发 Git、CI 或发布。
+
+| 命令 | 行为 |
+| --- | --- |
+| `scripts/dev.sh watch` | 打开 Mac 隔离预览。加 `win` 只预览 Windows，加 `all` 同时预览两端 |
+| `scripts/dev.sh status` | 查看两端日常版程序摘要、进程和在线设备数 |
+| `scripts/dev.sh all` | 并行构建，备份并更新两端正在运行的日常版。单端用 `mac` 或 `win` |
+| `scripts/dev.sh rollback` | 恢复上次实际变动的端和程序版本。再次回滚可切回。同一构建重复部署保留原回退点 |
+
+**预览** 使用独立的模拟设备。保存 `crates/baton-gui/ui/` 中的 `panel.css`、`style.css`、`theme.css` 会保留页面并替换样式。修改 `index.html` 或 `main.js` 会重载页面。终端等 WebView 确认才显示生效。按 Ctrl+C 只退出本次预览。Rust、字体等其他资源改动要重启预览。预览不会覆盖日常版。
+
+**更新** 需要 Python 3、Rust 工具链和当前用户可写的安装版。Mac 使用 `/Applications/DeskBaton.app`，保留原睡眠助手和注册信息，重新做本地签名。Windows 需要下文的 SSH、交叉编译环境及已登录桌面，根据当前用户的安装记录定位。更新使用 debug 构建，替换 GUI 和配套 CLI，保留原配置与配对。安装器、助手和系统菜单注册改动仍要验证安装包。
+
+更新会短暂断连，请避开文件传输、切屏和程序内升级。脚本校验程序摘要、启动情况、配对指纹和原在线设备重连。失败自动恢复。如果断电或 SSH 中断导致恢复未完成，恢复连接后运行 `scripts/dev.sh rollback`。回滚只还原程序，不还原用户数据。详见[日常版本地迭代](docs/superpowers/specs/2026-12-19-local-iteration-design.md)。
+
 ### 验证与发布
 
 日常开发只跑本地测试和需要的真机回归。提交用 `scripts/ship.sh "fix: 中文标题"`，脚本会检查、提交并推送当前工作区。普通 main 推送只跑 Windows CI，PR 跑双平台；仅改根目录 Markdown 和 `docs/` 时跳过。推送匹配工作区版本的 `vX.Y.Z` tag 才会在双平台检查通过后创建 Release、签名并发布。

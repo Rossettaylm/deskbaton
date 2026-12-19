@@ -20,8 +20,9 @@ case "$action" in
 		tab=${2:-handoff}
 		case "$tab" in handoff|devices|local) ;; *) usage ;; esac
 		;;
-	build|deploy|verify)
+	watch|build|deploy|verify)
 		[[ $# -le 2 ]] || usage
+		if [[ $action == watch && $# != 1 ]]; then usage; fi
 		if [[ $action == verify && $# == 2 && $2 != --native ]]; then usage; fi
 		if [[ $# == 1 ]]; then
 			export PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
@@ -34,11 +35,11 @@ case "$action" in
 			set -- "$action" "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/debug"
 		fi
 		if [[ $2 != --native ]]; then
-			[[ $action == deploy || $action == verify ]] || usage
+			[[ $action == deploy || $action == verify || $action == watch ]] || usage
 			for name in deskbaton-cli.exe deskbaton-gui.exe deskbaton.exe; do
 				[[ -f "$2/$name" && ! -L "$2/$name" ]] || { echo "缺少普通文件 $2/$name" >&2; exit 2; }
 			done
-			if [[ $action == verify ]]; then action=verify-bin; else action=install; fi
+			if [[ $action == verify ]]; then action=verify-bin; elif [[ $action == deploy ]]; then action=install; fi
 		fi
 		;;
 	*) usage ;;
@@ -50,11 +51,11 @@ remote() {
 
 bundle=none
 case "$action" in
-	build|deploy|install|verify|verify-bin)
+	watch|build|deploy|install|verify|verify-bin)
 		bundle=$(mktemp)
 		trap 'rm -f "$bundle"' EXIT
 		export COPYFILE_DISABLE=1
-		if [[ $action == install || $action == verify-bin ]]; then
+		if [[ $action == install || $action == verify-bin || $action == watch ]]; then
 			tar -cf "$bundle" -C "$2" deskbaton-gui.exe deskbaton-cli.exe deskbaton.exe
 		else
 			git ls-files --cached --others --exclude-standard -z -- Cargo.toml Cargo.lock .github/workflows/ci.yml .github/workflows/pack.yml crates |
