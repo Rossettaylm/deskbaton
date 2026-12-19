@@ -1,30 +1,26 @@
 //! 全局热键。macOS / Windows 需要在主线程运行系统事件循环，热键事件才会被分发：
 //! 无界面程序用 [`run_main_loop`]，面板由 Tauri 的事件循环分发，只需 [`register`]。
 
-use std::sync::mpsc::Sender;
-
 use baton_core::Result;
-use baton_core::event::Event;
+use baton_core::coordinator::HandoffControl;
 
 pub use imp::{Hotkey, Registration, parse};
 
-/// 在主线程注册热键，按下时发送 [`Event::Hotkey`]；返回值被丢弃时注销。
-pub fn register(hotkey: Hotkey, events: Sender<Event>) -> Result<Registration> {
-    imp::register(hotkey, events)
+/// 在主线程注册热键，按下时请求交棒；返回值被丢弃时注销。
+pub fn register(hotkey: Hotkey, handoffs: HandoffControl) -> Result<Registration> {
+    imp::register(hotkey, handoffs)
 }
 
 /// 注册热键并在当前（主）线程运行事件循环。
-pub fn run_main_loop(hotkey: Hotkey, events: Sender<Event>) -> Result<()> {
-    let _registration = register(hotkey, events)?;
+pub fn run_main_loop(hotkey: Hotkey, handoffs: HandoffControl) -> Result<()> {
+    let _registration = register(hotkey, handoffs)?;
     imp::platform_loop();
     Ok(())
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod imp {
-    use std::sync::mpsc::Sender;
-
-    use baton_core::event::Event;
+    use baton_core::coordinator::HandoffControl;
     use baton_core::{Error, Result};
     use global_hotkey::hotkey::HotKey;
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -40,7 +36,7 @@ mod imp {
             .map_err(|e| Error::Config(format!("无法解析热键「{text}」：{e}")))
     }
 
-    pub fn register(hotkey: Hotkey, events: Sender<Event>) -> Result<Registration> {
+    pub fn register(hotkey: Hotkey, handoffs: HandoffControl) -> Result<Registration> {
         let manager = GlobalHotKeyManager::new()
             .map_err(|e| Error::Input(format!("无法初始化全局热键：{e}")))?;
         manager
@@ -49,7 +45,7 @@ mod imp {
         let id = hotkey.id();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.id == id && event.state == HotKeyState::Pressed {
-                let _ = events.send(Event::Hotkey);
+                let _ = handoffs.request(None);
             }
         }));
         Ok(Registration { _manager: manager })
@@ -79,10 +75,8 @@ mod imp {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
-    use std::sync::mpsc::Sender;
-
     use baton_core::Result;
-    use baton_core::event::Event;
+    use baton_core::coordinator::HandoffControl;
 
     pub struct Hotkey;
 
@@ -92,7 +86,7 @@ mod imp {
         Ok(Hotkey)
     }
 
-    pub fn register(_: Hotkey, _: Sender<Event>) -> Result<Registration> {
+    pub fn register(_: Hotkey, _: HandoffControl) -> Result<Registration> {
         log::warn!("当前平台不支持全局热键，请使用 --stdin 触发交棒");
         Ok(Registration)
     }

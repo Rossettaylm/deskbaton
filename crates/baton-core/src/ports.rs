@@ -139,6 +139,12 @@ pub trait PeerLink: Send + Sync {
 /// 面向用户的提示（首版输出到终端，后续接托盘通知）。
 pub trait Notifier: Send + Sync {
     fn notify(&self, message: &str);
+
+    fn handoff_changed(&self, progress: &crate::coordinator::HandoffProgress) {
+        if let Some(message) = &progress.message {
+            self.notify(message);
+        }
+    }
 }
 
 /// 系统剪贴板上的一份内容；交棒时只带其中一种。

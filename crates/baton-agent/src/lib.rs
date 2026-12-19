@@ -16,7 +16,7 @@ use std::time::Duration;
 use baton_clipboard::{ClipboardBridge, SystemClipboard};
 use baton_core::channel::ChannelId;
 use baton_core::config::{Config, DisplayMode};
-use baton_core::coordinator::{Coordinator, Ports};
+use baton_core::coordinator::{Coordinator, HandoffControl, HandoffProgress, Ports};
 use baton_core::event::{Event, PeerInfo};
 use baton_core::ids::{DeviceId, HandoffId, InputCode, Platform};
 use baton_core::learn::InputCodeLearner;
@@ -47,6 +47,7 @@ pub struct Agent {
     me: DeviceId,
     display_mode: DisplayMode,
     hotkey: String,
+    handoffs: HandoffControl,
     events: Sender<Event>,
     link: Arc<TcpPeerLink>,
     learner: Arc<Mutex<InputCodeLearner>>,
@@ -198,6 +199,7 @@ impl Agent {
         let coordinator = Coordinator::new(me.clone(), config, ports)
             .with_known_peers(known)
             .with_input_code(my_code);
+        let handoffs = coordinator.handoff_control(events.clone());
         let coordinator = thread::Builder::new()
             .name("coordinator".into())
             .spawn(move || {
@@ -210,6 +212,7 @@ impl Agent {
             me,
             display_mode,
             hotkey,
+            handoffs,
             events,
             link,
             learner,
@@ -225,6 +228,10 @@ impl Agent {
             lab,
             return_armed: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn handoffs(&self) -> HandoffControl {
+        self.handoffs.clone()
     }
 
     pub fn files(&self) -> &Arc<FileService> {
@@ -467,5 +474,9 @@ struct SharedNotifier(Arc<dyn Notifier>);
 impl Notifier for SharedNotifier {
     fn notify(&self, message: &str) {
         self.0.notify(message);
+    }
+
+    fn handoff_changed(&self, progress: &HandoffProgress) {
+        self.0.handoff_changed(progress);
     }
 }

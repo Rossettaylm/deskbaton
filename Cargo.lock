@@ -428,6 +428,7 @@ dependencies = [
  "baton-files",
  "baton-macos-sys",
  "baton-net",
+ "baton-power",
  "ctrlc",
  "env_logger",
  "log",
@@ -488,6 +489,7 @@ dependencies = [
  "baton-macos-sys",
  "log",
  "netdev",
+ "tempfile",
  "windows 0.62.2",
 ]
 

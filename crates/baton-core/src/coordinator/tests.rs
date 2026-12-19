@@ -13,6 +13,8 @@ const WIN: InputCode = InputCode(0x0F);
 struct Monitor {
     current: Mutex<InputCode>,
     accept_inactive: bool,
+    writes: AtomicUsize,
+    fail_write: bool,
 }
 
 impl Monitor {
@@ -20,6 +22,8 @@ impl Monitor {
         Arc::new(Self {
             current: Mutex::new(current),
             accept_inactive,
+            writes: AtomicUsize::new(0),
+            fail_write: false,
         })
     }
 
@@ -51,6 +55,10 @@ impl DisplayControl for FakeDisplay {
         }
     }
     fn set_input(&self, _: &DisplayId, input: InputCode) -> Result<()> {
+        self.monitor.writes.fetch_add(1, Ordering::SeqCst);
+        if self.monitor.fail_write {
+            return Err(Error::Ddc("write failed".into()));
+        }
         let mut current = self.monitor.current.lock().unwrap();
         if *current == self.mine || self.monitor.accept_inactive {
             *current = input;
@@ -67,6 +75,7 @@ struct Probe {
     awake_requests: Mutex<Vec<Duration>>,
     calls: Mutex<Vec<&'static str>>,
     notes: Mutex<Vec<String>>,
+    progress: Mutex<Vec<HandoffProgress>>,
     sent: Mutex<Vec<(DeviceId, Message)>>,
     data: Mutex<Vec<(ChannelId, HandoffId, Payload)>>,
     unpacked: Mutex<Vec<Payload>>,
@@ -140,6 +149,13 @@ impl PeerLink for FakeLink {
 struct FakeNotifier(Arc<Probe>);
 
 impl Notifier for FakeNotifier {
+    fn handoff_changed(&self, progress: &HandoffProgress) {
+        self.0.progress.lock().unwrap().push(progress.clone());
+        if let Some(message) = &progress.message {
+            self.notify(message);
+        }
+    }
+
     fn notify(&self, message: &str) {
         self.0.notes.lock().unwrap().push(message.to_owned());
     }
@@ -411,7 +427,7 @@ fn handoff_to_picks_the_requested_peer() {
 
 #[test]
 fn handoff_to_unknown_device_or_from_non_holder_is_refused() {
-    let monitor = Monitor::new(MAC, false);
+    let monitor = Monitor::new(MAC, true);
     let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
     a.c.handle(Event::HandoffTo(DeviceId("nobody".into())), now);
     assert!(a.probe.take_sent().is_empty());
@@ -623,47 +639,91 @@ fn ready_timeout_keeps_holding() {
 }
 
 #[test]
-fn taken_timeout_switches_back_when_monitor_allows() {
-    let monitor = Monitor::new(MAC, true);
-    let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
-    a.c.handle(Event::Hotkey, now);
-    deliver(&a, &mut b, now);
-    deliver(&b, &mut a, now);
-    assert_eq!(monitor.current(), WIN);
-    assert_eq!(a.probe.guards(), 1);
-
-    a.c.tick(now + Duration::from_secs(8));
-    assert_eq!(monitor.current(), MAC);
-    assert_eq!(a.c.state(), AgentState::Holding);
-    assert_eq!(a.probe.guards(), 1, "交棒失败但对端仍在线，长时 guard 保留");
-    assert_eq!(a.probe.calls(), ["release", "acquire"]);
-    assert!(a.probe.notes().contains("已尝试切回本机"));
+fn stale_holding_cannot_start_or_finish_a_switch() {
+    for when in ["panel", "hotkey", "offline", "ready", "timeout"] {
+        let monitor = Monitor::new(MAC, true);
+        let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
+        if when == "offline" {
+            know_offline(&mut a, &b, Some(Platform::Windows), now);
+        }
+        if matches!(when, "ready" | "timeout") {
+            a.c.handle(Event::Hotkey, now);
+            deliver(&a, &mut b, now);
+        }
+        *monitor.current.lock().unwrap() = WIN;
+        match when {
+            "ready" => {
+                deliver(&b, &mut a, now);
+                assert_eq!(kinds(&deliver(&a, &mut b, now)), ["abort"]);
+            }
+            "timeout" => a.c.tick(now + Duration::from_secs(3)),
+            "panel" => a.c.handle(Event::HandoffTo(b.id.clone()), now),
+            _ => a.c.handle(Event::Hotkey, now),
+        }
+        assert_eq!(a.c.state(), AgentState::Idle, "{when}");
+        assert_eq!(a.c.next_deadline(), None);
+        assert!(a.probe.calls().is_empty());
+        assert_eq!(monitor.writes.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[test]
-fn taken_timeout_without_monitor_access_falls_back_to_idle() {
-    let monitor = Monitor::new(MAC, false);
-    let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
-    a.c.handle(Event::Hotkey, now);
-    deliver(&a, &mut b, now);
-    deliver(&b, &mut a, now);
-
-    a.c.tick(now + Duration::from_secs(8));
-    assert_eq!(monitor.current(), WIN);
-    assert_eq!(a.c.state(), AgentState::Idle);
+fn lost_taken_never_writes_back_even_when_inactive_ddc_is_allowed() {
+    for readable in [false, true] {
+        let monitor = Monitor::new(MAC, readable);
+        let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
+        a.c.handle(Event::Hotkey, now);
+        deliver(&a, &mut b, now);
+        deliver(&b, &mut a, now);
+        b.c.tick(now + Duration::from_secs(1));
+        assert_eq!(b.c.state(), AgentState::Holding);
+        let late = now + Duration::from_secs(8);
+        a.c.tick(late);
+        deliver(&b, &mut a, late);
+        deliver(&a, &mut b, late);
+        assert_eq!(monitor.current(), WIN);
+        assert_eq!(monitor.writes.load(Ordering::SeqCst), 1);
+        assert_eq!(a.c.state(), AgentState::Idle);
+        assert_eq!(b.c.state(), AgentState::Holding);
+        assert_eq!(a.probe.guards(), 1);
+        assert_eq!(a.probe.calls(), ["release"]);
+        assert!(a.probe.notes().contains("显示器菜单"));
+        assert_eq!(a.probe.notes().contains("位置未知"), !readable);
+        *monitor.current.lock().unwrap() = MAC;
+        hand_off(&mut a, &mut b, late);
+    }
 }
 
 #[test]
-fn receiver_offline_before_taken_reverts() {
-    let monitor = Monitor::new(MAC, true);
-    let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
-    a.c.handle(Event::Hotkey, now);
-    deliver(&a, &mut b, now);
-    deliver(&b, &mut a, now);
-
-    a.c.handle(Event::PeerOffline(b.id.clone()), now);
-    assert_eq!(monitor.current(), MAC);
-    assert_eq!(a.c.state(), AgentState::Holding);
+fn only_confirmed_local_input_recovers_control() {
+    for cause in ["offline", "abort", "timeout", "write"] {
+        let mut monitor = Monitor::new(MAC, true);
+        Arc::get_mut(&mut monitor).unwrap().fail_write = cause == "write";
+        let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
+        a.c.handle(Event::Hotkey, now);
+        deliver(&a, &mut b, now);
+        deliver(&b, &mut a, now);
+        match cause {
+            "offline" => a.c.handle(Event::PeerOffline(b.id.clone()), now),
+            "abort" => {
+                let Some(Pending::AwaitTaken { id, .. }) = a.c.pending else {
+                    unreachable!()
+                };
+                a.c.on_abort(&b.id, id, "失败");
+            }
+            "timeout" => {
+                *monitor.current.lock().unwrap() = MAC;
+                a.c.tick(now + Duration::from_secs(8));
+            }
+            _ => {}
+        }
+        let local = matches!(cause, "write" | "timeout");
+        assert_eq!(monitor.writes.load(Ordering::SeqCst), 1, "{cause}");
+        assert_eq!(a.c.state() == AgentState::Holding, local);
+        assert_eq!(a.probe.calls().contains(&"acquire"), local);
+        assert_eq!(a.probe.notes().contains("已恢复"), local);
+        assert_eq!(a.c.next_deadline(), None);
+    }
 }
 
 #[test]
@@ -714,7 +774,7 @@ fn wakes_offline_peer_then_hands_off() {
 
     a.c.handle(Event::Hotkey, now);
     assert!(a.probe.take_sent().is_empty());
-    assert!(a.probe.notes().contains("已发送唤醒信号"));
+    assert_eq!(a.c.progress.lock().unwrap().phase, Phase::Waking);
 
     online(&mut a, &b, now + Duration::from_secs(5));
     assert_eq!(
@@ -779,7 +839,7 @@ fn waking_mac_survives_transient_connections_without_switching_twice() {
 
 #[test]
 fn wake_reconnect_stops_on_expiry_unpair_or_input_change() {
-    for scenario in ["expired", "removed", "changed"] {
+    for scenario in ["expired", "removed", "changed", "ready_timeout"] {
         let monitor = Monitor::new(WIN, false);
         let (mut mac, mut win, now) = pair(
             &monitor,
@@ -793,7 +853,14 @@ fn wake_reconnect_stops_on_expiry_unpair_or_input_change() {
         win.c.handle(Event::Hotkey, now);
         let deadline = win.c.next_deadline().unwrap();
         online(&mut win, &mac, now);
-        if scenario == "changed" {
+        if scenario == "ready_timeout" {
+            deliver(&win, &mut mac, now);
+            let late = now + Timings::default().ready_timeout;
+            win.c.tick(late);
+            deliver(&mac, &mut win, late);
+            assert_eq!(win.c.state(), AgentState::Holding);
+            assert!(win.probe.notes().contains("对方没有响应"));
+        } else if scenario == "changed" {
             deliver(&win, &mut mac, now);
             *monitor.current.lock().unwrap() = MAC;
             deliver(&mac, &mut win, now);
@@ -809,6 +876,7 @@ fn wake_reconnect_stops_on_expiry_unpair_or_input_change() {
             assert!(win.probe.take_sent().is_empty());
         }
         assert_eq!(win.c.next_deadline(), None);
+        assert!(!win.c.progress.lock().unwrap().busy);
         assert!(win.probe.calls().is_empty());
     }
 }
@@ -914,7 +982,7 @@ fn offline_windows_switches_without_waiting() {
     assert_eq!(a.c.state(), AgentState::Idle);
     assert_eq!(a.c.next_deadline(), None);
     assert_eq!(a.probe.guards(), 0, "对端已离线，不持有长时保持唤醒");
-    assert!(a.probe.notes().contains("已切到 win（对方不在线"));
+    assert!(a.probe.notes().contains("已请求切换到 win（对方不在线"));
     assert!(a.probe.calls().contains(&"release"));
 
     a.c.tick(now + Duration::from_secs(8));
@@ -947,7 +1015,7 @@ fn offline_windows_switches_even_if_wake_needs_user() {
     a.c.handle(Event::Hotkey, now);
     assert_eq!(monitor.current(), WIN);
     assert_eq!(a.c.state(), AgentState::Idle);
-    assert!(a.probe.notes().contains("已切到 win（对方不在线"));
+    assert!(a.probe.notes().contains("已请求切换到 win（对方不在线"));
     assert!(a.probe.notes().contains("请开机"));
 }
 
@@ -1008,7 +1076,7 @@ fn offline_macos_still_waits_for_wake() {
     assert_eq!(monitor.current(), MAC);
     assert_eq!(a.c.state(), AgentState::Holding);
     assert!(a.probe.take_sent().is_empty());
-    assert!(a.probe.notes().contains("已发送唤醒信号"));
+    assert_eq!(a.c.progress.lock().unwrap().phase, Phase::Waking);
     assert!(a.c.next_deadline().is_some());
 }
 
@@ -1287,4 +1355,97 @@ fn online_known_peer_is_preferred_over_offline_ones() {
     c.handle(Event::Hotkey, now);
     assert!(woken.lock().unwrap().is_empty(), "在线的对端不需要唤醒");
     assert!(matches!(c.state(), AgentState::HandingOff(_)));
+}
+
+#[test]
+fn one_request_survives_wake_and_reconnect_and_rejects_duplicates_before_enqueue() {
+    let monitor = Monitor::new(WIN, false);
+    let (mut mac, mut win, now) = pair(
+        &monitor,
+        Setup::default(),
+        Setup {
+            wake: Some(WakeOutcome::Sent),
+            ..Setup::default()
+        },
+    );
+    know_offline(&mut win, &mac, Some(Platform::Macos), now);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let control = win.c.handoff_control(tx);
+    let request = control.request(None).unwrap();
+    assert_eq!(request.phase, Phase::Queued);
+    assert_eq!(
+        control.request(Some(mac.id.clone())).unwrap().request,
+        request.request
+    );
+    win.c.handle(rx.try_recv().unwrap(), now);
+    let t = now + Duration::from_secs(5);
+    win.c.tick(t);
+    assert_eq!(control.snapshot().phase, Phase::Waking);
+    let deadline = win.c.next_deadline();
+    online(&mut win, &mac, t);
+    win.probe.take_sent();
+    win.c.handle(Event::PeerOffline(mac.id.clone()), t);
+    assert_eq!(control.request(None).unwrap().phase, Phase::Reconnecting);
+    assert_eq!(win.c.next_deadline(), deadline);
+    online(&mut win, &mac, t);
+    deliver(&win, &mut mac, t);
+    deliver(&mac, &mut win, t);
+    assert_eq!(
+        control.request(Some(mac.id.clone())).unwrap().phase,
+        Phase::Confirming
+    );
+    assert!(rx.try_recv().is_err());
+    mac.c.tick(t + Duration::from_secs(1));
+    deliver(&mac, &mut win, t + Duration::from_secs(1));
+    let changes = win.probe.progress.lock().unwrap();
+    assert_eq!(
+        changes.iter().map(|p| p.phase).collect::<Vec<_>>(),
+        [
+            Phase::Checking,
+            Phase::Waking,
+            Phase::Preparing,
+            Phase::Reconnecting,
+            Phase::Preparing,
+            Phase::Switching,
+            Phase::Confirming,
+            Phase::Completed,
+        ]
+    );
+    for (i, p) in changes.iter().enumerate() {
+        assert_eq!(p.request, request.request);
+        assert_eq!(p.target.as_ref(), Some(&mac.id));
+        assert_eq!(p.revision, request.revision + i as u64 + 1);
+        assert_eq!(p.busy, p.phase != Phase::Completed);
+    }
+    drop(changes);
+    assert!(!control.snapshot().busy);
+    assert!(control.request(None).unwrap().request > request.request);
+    win.c.handle(Event::Shutdown, t);
+    assert_eq!(control.snapshot().phase, Phase::Stopped);
+    assert!(control.request(None).is_err());
+}
+
+#[test]
+fn conflicting_codes_and_late_confirmation_end_without_false_success() {
+    let monitor = Monitor::new(MAC, true);
+    let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let control = a.c.handoff_control(tx);
+    a.c.handle(Event::Hotkey, now);
+    deliver(&a, &mut b, now);
+    a.c.known.get_mut(&b.id).unwrap().input_code = Some(MAC);
+    deliver(&b, &mut a, now);
+    deliver(&a, &mut b, now);
+    assert_eq!(monitor.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(control.snapshot().phase, Phase::Failed);
+    assert!(!control.snapshot().busy);
+    online(&mut a, &b, now);
+    a.c.handle(Event::Hotkey, now);
+    deliver(&a, &mut b, now);
+    deliver(&b, &mut a, now);
+    b.c.tick(now + Duration::from_secs(1));
+    deliver(&b, &mut a, now + Duration::from_secs(9));
+    assert_eq!(control.snapshot().phase, Phase::Failed);
+    assert!(!control.snapshot().busy);
+    assert_eq!(monitor.writes.load(Ordering::SeqCst), 1);
 }

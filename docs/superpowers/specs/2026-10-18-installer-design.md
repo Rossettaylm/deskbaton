@@ -75,6 +75,8 @@ Mac 和 Windows 用各自的安装包装上 DeskBaton。CI 构建并上传这两
 
 其它 argv 一律拒绝并退出非零。不接受任意按键、不读网络、不调 DDC。
 
+助手逐条用 XPC 消息关联的进程身份校验调用方。仅允许签名有效且与助手同一安装包的 `Contents/MacOS/deskbaton-gui` 和 `Contents/MacOS/deskbaton`。当前 ad-hoc 签名没有固定开发者身份，安装目录本身必须可信。只接收类型为 int64、值为 0 或 1 的 `disablesleep`，缺失、类型错误或调用方不符均不执行。客户端仅将明确的 int64 返回码 0 视为成功。
+
 `SMAppService` 登记会让用户到「系统设置 → 通用 → 登录项与扩展」允许一次。拒绝或登记失败：与现在 sudoers 缺失相同——`stay_awake` 只持防空闲断言并记警告，不阻断交棒。托盘 / 底栏提示用户去系统设置允许后台项目。
 
 安装版的 `stay_awake` / `restore_sleep` 经助手执行 `pmset`，不再调用 `sudo -n`。开发版继续 `sudo -n` + sudoers。标记文件位置不变：`~/Library/Application Support/DeskBaton/stay-awake`。

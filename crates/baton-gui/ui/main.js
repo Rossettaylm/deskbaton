@@ -13,6 +13,8 @@
  *             screen: ScreenView | null, current_input: number | null,
  *             current_label: string | null, inputs: InputButton[], computers: ComputerView[] | null,
  *             preferred: boolean }} DisplayView
+ * @typedef {{ revision: number, request: number, phase: string, busy: boolean,
+ *             target: string | null, message: string | null }} Handoff
  * @typedef {{ displays: DisplayView[], config_error: string | null }} Snapshot
  * @typedef {{ kind: "confirmed", code: number, label: string } | { kind: "left_local", label: string }} SwitchOutcome
  * @typedef {{ name: string | null, hotkey: string | null, error: string | null,
@@ -98,8 +100,12 @@ const state = {
   pairing: new Set(),
   /** @type {string | null} 点过一次「移除」、等待再次确认的设备指纹 */
   removing: null,
-  /** @type {string | null} 正在交棒的目标电脑 */
-  handingTo: null,
+  /** @type {Handoff | null} */
+  handoff: null,
+  /** @type {string | null} 命令应答前防止重复提交 */
+  submitting: null,
+  /** @type {string | null} */
+  handoffError: null,
   /** @type {FileSession[]} */
   files: [],
   /** @type {{ key: string, count: number }[]} */
@@ -157,11 +163,14 @@ function remoteHolder(d) {
 
 /** @param {boolean} [fresh] 重新探测亮度路径 */
 async function refresh(fresh = false) {
+  if (handoffBusy()) return;
+  const revision = state.handoff?.revision;
   state.loading = true;
   render();
   try {
     /** @type {Snapshot} */
     const snapshot = await invoke("list_displays");
+    if (handoffBusy() || revision !== state.handoff?.revision) return;
     state.displays = snapshot.displays;
     state.configError = snapshot.config_error;
     if (!selected()) {
@@ -231,7 +240,7 @@ async function setLevel(id, control, value) {
 
 /** @param {DisplayView} display @param {InputButton} input */
 async function switchTo(display, input) {
-  if (state.pending != null || input.active) return;
+  if (handoffBusy() || state.pending != null || input.active) return;
   state.pending = input.code;
   state.notice = { tone: "idle", text: `正在切到 ${input.label}…` };
   render();
@@ -257,27 +266,67 @@ async function switchTo(display, input) {
   render();
 }
 
-/** @param {ComputerView} c */
-async function handOffTo(c) {
-  if (c.local) {
-    state.notice = { tone: "idle", text: c.active ? "画面已在本机" : "请在当前显示画面的电脑上操作" };
+function handoffBusy() {
+  return state.submitting != null || !!state.handoff?.busy;
+}
+
+/** @param {Handoff} progress */
+function applyHandoff(progress) {
+  if (state.handoff && progress.revision < state.handoff.revision) return;
+  if (state.handoff?.revision === progress.revision && !state.handoffError) return;
+  state.handoff = progress;
+  state.handoffError = null;
+  render();
+}
+
+async function readHandoff() {
+  const previous = state.handoff;
+  try {
+    applyHandoff(await invoke("handoff_progress"));
+  } catch (e) {
+    if (previous !== state.handoff) return;
+    state.handoff = null;
+    state.handoffError = String(e);
     render();
-    return;
   }
-  if (state.handingTo) return;
-  state.handingTo = c.name;
-    state.notice = { tone: "idle", text: `正在切换到 ${c.name}…` };
+}
+
+/** @param {string} peer */
+async function switchToPeer(peer) {
+  if (handoffBusy() || state.pending != null) return;
+  state.submitting = peer;
+  state.handoffError = null;
   render();
   try {
-    await invoke("handoff_to", { peer: c.name });
+    applyHandoff(await invoke("handoff_to", { peer }));
   } catch (e) {
-    state.notice = { tone: "err", text: String(e) };
+    state.handoffError = String(e);
+  } finally {
+    state.submitting = null;
+    render();
   }
-  setTimeout(() => {
-    state.handingTo = null;
-    refresh();
-  }, 3000);
-  render();
+}
+
+function renderHandoff() {
+  const progress = state.handoff;
+  const peer = progress?.target ?? state.submitting ?? "另一台电脑";
+  /** @type {Record<string, string>} */
+  const labels = {
+    queued: "正在检查当前输入源…",
+    checking: "正在检查当前输入源…",
+    waking: `正在唤醒 ${peer}…`,
+    reconnecting: `正在重新连接 ${peer}…`,
+    preparing: `正在等待 ${peer} 准备接棒…`,
+    switching: `正在切换到 ${peer}…`,
+    confirming: `正在等待 ${peer} 确认接棒…`,
+    receiving: `正在接收来自 ${peer} 的交棒…`,
+    stopped: "交棒服务已停止，请重新启动 DeskBaton",
+  };
+  const line = $("handoff-status");
+  const phase = state.submitting && !progress?.busy ? "queued" : progress?.phase ?? "idle";
+  line.textContent = state.handoffError ?? labels[phase] ?? progress?.message ?? "";
+  line.hidden = !line.textContent;
+  line.dataset.tone = state.handoffError || phase === "failed" || phase === "stopped" ? "err" : "idle";
 }
 
 async function relearnInput() {
@@ -296,6 +345,7 @@ function settings(open, manage = false) {
   closeMenu();
   state.removing = null;
   $("home").hidden = open;
+  if (open) refreshWakeAdvice();
   $("settings").hidden = !open;
   $("settings").scrollTop = 0;
   /** @type {HTMLDetailsElement} */ ($("manage")).open = manage;
@@ -306,6 +356,7 @@ function render() {
   const d = selected();
   renderHead(d);
   renderPorts(d);
+  renderHandoff();
   renderLevels(d);
   renderTransfers();
   renderDevices();
@@ -642,6 +693,15 @@ async function commitHotkey(combo) {
   }
 }
 
+async function refreshWakeAdvice() {
+  /** @type {string[]} */
+  const advice = await invoke("wake_advice").catch(() => []);
+  $("wake-check").hidden = !advice.length;
+  $("wake-advice").replaceChildren(...advice.map(text => h("div", {}, text)));
+  $("wake-setup").textContent = advice.length ? "合盖使用前，请在设置中查看「合盖唤醒检查」。" : "";
+  render();
+}
+
 async function refreshDevices() {
   try {
     state.devices = await invoke("list_devices");
@@ -811,16 +871,6 @@ async function fileAction(cmd, s) {
 /** @param {FileSession} s */
 const dismissFile = (s) => fileAction("dismiss_file", s);
 
-/** @param {string} peer */
-async function switchToPeer(peer) {
-  try {
-    await invoke("handoff_to", { peer });
-  } catch (e) {
-    state.notice = { tone: "err", text: String(e) };
-    render();
-  }
-}
-
 /** @param {number} done @param {number} total */
 function progressBar(done, total) {
   const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 100;
@@ -879,7 +929,10 @@ function transferCard(s) {
       kicker = "等待";
       title = `等 ${s.peer} 接收`;
       bar = h("div", { class: "bar wait" }, h("i", { "aria-hidden": "true" }));
-      actions = [button("切过去", () => switchToPeer(s.peer), true), cancel];
+      actions = [h("button", {
+        class: "btn primary", disabled: handoffBusy() || state.pending != null,
+        onclick: () => switchToPeer(s.peer),
+      }, "切过去"), cancel];
       break;
     case "pending":
       tone = "live";
@@ -1085,6 +1138,7 @@ function renderDevices() {
   list.replaceChildren();
   const devices = state.devices;
   $("devices-sub").textContent = devices ? `${devices.paired.length} 台已配对` : "局域网";
+  $("wake-setup").hidden = !$("wake-setup").textContent || !devices || !!devices.paired.length;
   $("connect").hidden = !devices || !!devices.paired.length || !!devices.sessions.length;
   if (!devices) {
     const text = state.devicesError ?? state.agent?.error ?? "正在启动…";
@@ -1191,7 +1245,7 @@ function renderPorts(d) {
       "button",
       {
         class: ["port", input.active || switched ? "on" : "", pending ? "pending" : ""].join(" "),
-        disabled: state.pending != null,
+        disabled: handoffBusy() || state.pending != null,
         title: [code, ...who].join(" · "),
         onclick: () => switchTo(d, input),
       },
@@ -1334,24 +1388,27 @@ function levelRow(id, card, control, label, unsupported) {
 /** @param {HTMLElement} box @param {ComputerView[]} computers */
 function renderComputers(box, computers) {
   for (const c of computers) {
-    const status = c.local ? "本机" : c.online ? "在线" : "离线";
+    const online = state.devices?.paired.find(({ peer }) => peer.name === c.name)?.online ?? c.online;
+    const status = c.local ? "本机" : online ? "在线" : "离线";
     const platform = c.platform ? PLATFORM_NAMES[c.platform] ?? "其它系统" : null;
-    const pending = state.handingTo === c.name;
+    const busy = handoffBusy();
+    const pending = busy && (state.submitting ?? state.handoff?.target) === c.name;
+    const active = c.active && !busy && (c.local || online || selected()?.current_input != null);
     const button = h(
       "button",
       {
-        class: ["port", "computer", c.active ? "on" : "", !c.local ? "remote" : "", !c.local && !c.online ? "offline" : "", pending ? "pending" : ""].join(" "),
-        disabled: c.active || state.handingTo != null,
-        "aria-pressed":String(c.active),
+        class: ["port", "computer", active ? "on" : "", !c.local ? "remote" : "", !c.local && !online ? "offline" : "", pending ? "pending" : ""].join(" "),
+        disabled: c.local || active || busy || state.pending != null,
+        "aria-pressed": String(active),
         title: [c.name, platform, c.port ?? "接口未识别"].filter(Boolean).join(" · "),
-        onclick: () => handOffTo(c),
+        onclick: () => switchToPeer(c.name),
       },
       h("i", { class: "led" }),
     );
     button.insertAdjacentHTML("beforeend", c.local ? LAPTOP_ICON : MONITOR_ICON);
     button.append(
       h("span", { class: "name" }, c.name),
-      h("span", { class: "owner" }, h("b", {}, status), h("small", {}, c.port ?? "未识别")),
+      h("span", { class: "owner" }, h("b", {}, status), h("small", {}, platform ?? "电脑")),
     );
     box.append(button);
   }
@@ -1381,7 +1438,7 @@ function renderFoot(d) {
   } else if (holder) {
     text = `画面在 ${holder.name}，本机读不到输入源`;
   } else {
-    text = "本机不是当前输入，读不到输入源";
+    text = "无法确认当前输入源";
   }
   $("footer").hidden = !$("settings").hidden && !state.notice;
   $("key").hidden = !$("settings").hidden;
@@ -1480,6 +1537,7 @@ $("gear").addEventListener("click", () => { settings(true); $("back").focus(); }
 $("back").addEventListener("click", () => { settings(false); $("gear").focus(); });
 $("connect").addEventListener("click", () => settings(true, true));
 $("manage").addEventListener("toggle", fit);
+$("wake-check").addEventListener("toggle", fit);
 $("quit").addEventListener("click", () => invoke("quit"));
 
 $("more").addEventListener("click", (e) => {
@@ -1539,10 +1597,25 @@ window.addEventListener("blur", () => {
 });
 window.addEventListener("focus", markFilesSeen);
 
+const listening = tauri.event.listen("handoff-changed", (/** @type {{ payload: Handoff }} */ event) => {
+  applyHandoff(event.payload);
+});
+
+// 前端恢复或事件丢失时只补读内存快照，不轮询显示器。
+setInterval(() => {
+  if (state.handoff?.busy) readHandoff();
+}, 1000);
+
+async function refreshPanel() {
+  await listening.catch(() => {});
+  await readHandoff();
+  if (state.pending == null) refresh();
+}
+
 tauri.event.listen("panel-will-show", () => {
   settings(false);
   requestFit();
-  if (state.pending == null) refresh();
+  refreshPanel();
   refreshDevices();
   refreshPrefs();
   refreshFiles();
@@ -1553,7 +1626,7 @@ tauri.event.listen("panel-shown", () => {
   settings(false);
   reveal();
   if (!document.documentElement.classList.contains("platform-windows")) {
-    if (state.pending == null) refresh();
+    refreshPanel();
     refreshDevices();
     refreshPrefs();
     refreshFiles();
@@ -1576,7 +1649,7 @@ let displaysTimer = 0;
 function scheduleDisplays() {
   clearTimeout(displaysTimer);
   displaysTimer = setTimeout(() => {
-    if (state.pending != null || state.loading) scheduleDisplays();
+    if (handoffBusy() || state.pending != null || state.loading) scheduleDisplays();
     else refresh();
   }, 600);
 }
@@ -1619,7 +1692,8 @@ invoke("app_version")
   })
   .catch(() => {});
 
-refresh();
+refreshPanel();
+refreshWakeAdvice();
 refreshDevices();
 setInterval(async () => {
   try {

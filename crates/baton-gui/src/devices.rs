@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use baton_core::coordinator::{HandoffControl, HandoffProgress};
+use baton_core::ids::DeviceId;
 use baton_net::{LinkSnapshot, TcpPeerLink, auth};
 use serde::Serialize;
 use tauri::State;
@@ -32,10 +34,25 @@ pub fn agent_status(slot: State<'_, AgentSlot>) -> AgentStatus {
     }
 }
 
-/// 面板上点了某台已配对的电脑。
+fn handoffs(slot: &AgentSlot) -> Result<HandoffControl, String> {
+    slot.with_agent(baton_agent::Agent::handoffs)
+        .ok_or_else(|| {
+            slot.error
+                .clone()
+                .unwrap_or_else(|| "交棒服务已停止".into())
+        })
+}
+
 #[tauri::command]
-pub fn handoff_to(slot: State<'_, AgentSlot>, peer: String) -> Result<(), String> {
-    slot.handoff_to(&peer).map_err(|e| e.to_string())
+pub fn handoff_progress(slot: State<'_, AgentSlot>) -> Result<HandoffProgress, String> {
+    Ok(handoffs(&slot)?.snapshot())
+}
+
+#[tauri::command]
+pub fn handoff_to(slot: State<'_, AgentSlot>, peer: String) -> Result<HandoffProgress, String> {
+    handoffs(&slot)?
+        .request(Some(DeviceId(peer)))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

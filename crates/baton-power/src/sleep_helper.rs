@@ -1,6 +1,8 @@
 //! macOS 合盖切换时阻止睡眠的特权来源：一条 sudoers 规则，只允许当前用户免密码执行
 //! `pmset -a disablesleep 1` 和 `pmset -a disablesleep 0`。
 
+#[cfg(target_os = "macos")]
+pub use imp::wake_advice;
 pub use imp::{install, installed, uninstall};
 #[cfg(target_os = "macos")]
 pub(crate) use imp::{set_sleep_disabled, sleep_disabled};
@@ -51,6 +53,26 @@ fn sudoers_rule(user: &str) -> Result<String> {
         command(true),
         command(false)
     ))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn ac_network_wake(settings: &str) -> Option<bool> {
+    let mut ac = false;
+    for line in settings.lines().map(str::trim) {
+        if line.ends_with(':') {
+            ac = line == "AC Power:";
+        } else if ac {
+            let mut fields = line.split_whitespace();
+            if fields.next() == Some("womp") {
+                return match fields.next() {
+                    Some("1") => Some(true),
+                    Some("0") => Some(false),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
 }
 
 /// 解析 `pmset -g` 输出中的 `SleepDisabled` 行。
@@ -139,6 +161,34 @@ mod imp {
         }
     }
 
+    pub fn wake_advice() -> Vec<&'static str> {
+        let mut advice = Vec::new();
+        if bundled() {
+            // SAFETY: 无参数，只查询本安装包的 SMAppService 状态。
+            if unsafe { sys::deskbaton_helper_enabled() } != 1 {
+                advice.push("睡眠助手未启用。请在系统设置的「登录项与扩展」中允许 DeskBaton。");
+            }
+        } else if !installed() {
+            advice
+                .push("开发版未确认合盖保护权限。请运行 deskbaton-cli sleep-helper status 核对。");
+        }
+        let wake = Command::new(PMSET)
+            .args(["-g", "custom"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| super::ac_network_wake(&String::from_utf8_lossy(&out.stdout)));
+        match wake {
+            Some(true) => {}
+            Some(false) => {
+                advice.push("接电时网络唤醒已关闭。请在系统设置中开启「唤醒以供网络访问」。")
+            }
+            None => advice.push("请在系统设置中确认接电时允许「唤醒以供网络访问」。"),
+        }
+        advice.push("使用 Wi-Fi 时，请在当前网络详情中核对「私有 Wi-Fi 地址」。若选择「轮换」，地址改变后可能无法唤醒，请先让两台电脑重新连接。");
+        advice
+    }
+
     fn bundled() -> bool {
         std::env::current_exe().ok().is_some_and(|p| {
             p.ancestors()
@@ -218,6 +268,23 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_wake_uses_only_the_ac_profile() {
+        assert_eq!(
+            super::ac_network_wake("Battery Power:\n womp 0\nAC Power:\n womp 1"),
+            Some(true)
+        );
+        assert_eq!(
+            super::ac_network_wake("AC Power:\n womp 0\nBattery Power:\n womp 1"),
+            Some(false)
+        );
+        assert_eq!(
+            super::ac_network_wake("AC Power:\nBattery Power:\n womp 1"),
+            None
+        );
+        assert_eq!(super::ac_network_wake("AC Power:\n womp unknown"), None);
+    }
 
     #[test]
     fn rule_allows_only_the_two_pmset_commands_for_one_user() {

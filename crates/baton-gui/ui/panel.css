@@ -64,6 +64,25 @@
   margin: 0;
   padding: 13px;
 }
+#wake-check summary {
+  cursor: pointer;
+  font: 13px var(--sans);
+}
+.wake-advice {
+  margin-top: 8px;
+  font: 12px/1.5 var(--sans);
+  color: var(--ink);
+}
+.wake-advice div + div { margin-top: 6px; }
+#handoff-status {
+  margin-top: 9px;
+  font: 12px/1.5 var(--sans);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+#handoff-status[data-tone="err"] {
+  color: var(--err-ink);
+}
 #home .card h3 {
   font-size: 13.5px;
 }

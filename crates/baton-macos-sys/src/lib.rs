@@ -95,6 +95,7 @@ unsafe extern "C" {
 
     pub fn deskbaton_login_item_status() -> i32;
     pub fn deskbaton_login_item_set(enabled: i32) -> i32;
+    pub fn deskbaton_helper_enabled() -> i32;
     pub fn deskbaton_helper_register() -> i32;
     pub fn deskbaton_helper_set_sleep_disabled(disabled: i32) -> i32;
 }

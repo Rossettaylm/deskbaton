@@ -1,29 +1,105 @@
-# TODO
+# DeskBaton 工作清单
 
-按优先级从上到下推进，规则见 `AGENTS.md`「推进」。标 🔧 的需要特定硬件或环境，由用户实测确认后才打勾。
+**当前目标**　单屏、接电合盖 MacBook、Windows 台式机、一套键鼠。只操作一次就能换到另一台电脑继续工作。先保证切得对、回得来，再改善等待体验。
 
-## P0 · M0 原型：验证设计前提
+[产品与架构](docs/superpowers/specs/2026-10-16-deskbaton-design.md) · [交棒设计与 H1–H8 验收](docs/superpowers/specs/2026-12-19-dual-computer-handoff-design.md) · [联调流程](docs/superpowers/specs/2026-12-19-local-iteration-design.md)
+
+按 [AGENTS.md](AGENTS.md) 从上往下每次做一项。标 🔧 的项等用户确认后勾选，缺环境时跳过。真实切屏需用户明确要求。已完成记录折叠在文末。
+
+## P0 · 单屏双电脑交棒
+
+### 1. 持棒判定与失败恢复
+
+- [x] H6 · 在 `baton-core` 用假显示器复现手动切源后仍缓存 `Holding`、切源后丢失 `taken`、非活跃口拒绝 DDC。切源前复核持棒，超时先读回实际输入源，不从非活跃口强制切回。再次操作可重新判定。
+- [x] H6 · 区分切换前失败、切换后未确认、已确认恢复和位置未知。面板给出下一步，不把「尝试切回」显示成「已恢复」。保留[离线 Windows 直切](docs/superpowers/specs/2026-10-18-offline-switch-design.md)例外。
+- [x] H4 · 复核已有三轮 WoL、暗唤醒保护、旧连接断开后重连与[睡眠助手打包检查](scripts/check-sleep-helper.sh)。回归原 30 秒窗口、旧 ID、取消配对与准备超时，核实后收尾，避免重复实现。[已有修复与实测](docs/research/2026-12-18-sleep-wake.md)
+
+### 2. 一次操作与等待反馈
+
+- [x] H1、H2 · 协调器向本机 agent 和面板提供可查询的交棒进度及结束原因，覆盖唤醒、重连、准备、切源确认和离线直切。区分用户一次请求与内部重连，不改线上协议。
+- [x] H2 · 移除 `main.js` 固定 3 秒解除等待。首页、热键和文件卡片「切过去」共享进度；重开可恢复，重复操作不排队，所有退出路径都解锁。用隔离面板验证。
+- [x] H1、H7 · 面板分开显示当前电脑与在线状态，保留离线目标入口。传输或设置刷新不覆盖进度，正常完成不打断原应用。记录各阶段耗时，定位等待发生在哪一步。
+- [x] H8 · 加固 Mac 睡眠助手 XPC，核对调用方，拒绝缺失或类型错误的 `disablesleep` 字段。用模拟调用回归恢复标记、释放和启动清理，检查安装包。系统授权和实际睡眠策略见下方 H8。
+- [x] H3、H4 · 首次使用时检查 Mac 睡眠助手、`womp` 和 Wi-Fi 私有地址轮换风险。异常时给出处理方法，不能判断时提供核对指引，不自行改系统设置。
+
+### 3. 双端回归与硬件验收
+
+已确认合盖切走后 5 分钟内能切回，以及接电真睡 26 秒、62 秒后从 Windows 单击切回。以下验证新体验与未覆盖情形。免切屏结果和实际画面、鼠标、键盘分开记录。
+
+- [ ] 🔧 H1 · 日常版热键和面板分别双向往返，核对接口、高亮、原应用焦点和实际键鼠。Windows 在交互桌面核对 `deskbaton-cli displays / get-input / set-input`，记录独立切源结果。
+- [ ] 🔧 H2 · 等待超过 3 秒，连点、按热键、收起再打开面板，不重复切换，完成后能再次操作。
+- [ ] 🔧 H3 · Windows 前台超过 Mac 的 `displaysleep` 后切回合盖 Mac。反向超过 Windows 空闲睡眠时间仍能一次切回。
+- [ ] 🔧 H4、H5 · [免切屏双向唤醒记录](docs/research/2026-12-18-sleep-wake.md)待确认。分别核对 Windows S3、Mac 合盖接电的系统日志、配对重连与保持唤醒释放。
+- [ ] 🔧 H4 · 接电合盖真睡超过 1 小时后，Windows 单击切回 Mac。核对唤醒来源、外屏画面、鼠标点击和键盘输入。
+- [ ] 🔧 H5 · 从 Mac 切到 S3 睡眠的 Windows，核对 WoL、画面和键鼠。
+- [ ] 🔧 H5 · Windows 按电源后尚未登录时从 Mac 直接切入，超时不反切。
+- [ ] 🔧 H6 · 单独验收真实显示器的自动交棒往返、手动切源与故障恢复，恢复后无需重启或重新配对。
+- [ ] 🔧 H7 · 双向首次粘贴文字和截图。大文件传输期间交棒不等待、不误发、不抢焦点。
+- [ ] 🔧 H8 · 验证安装版睡眠助手首次授权、拒绝与重新允许，同一安装包的合法调用能生效。最后一个对端离线、正常退出、异常重启分别验证睡眠策略恢复，确认没有遗留标记或请求。
+
+## P1 · 双电脑配套体验与维护
+
+- [ ] 回归运行中改绑热键。核对 `global-hotkey` 只安装一次回调时是否仍过滤旧 ID，覆盖取消录制、保存新组合和重启。
+
+- [ ] 🔧 [配对](docs/superpowers/specs/2026-10-17-pairing-design.md)与[零配置](docs/superpowers/specs/2026-10-17-zero-config-design.md)合并验收。按现行双端同意流程验证防火墙开启时发现、拒绝与重试、重启重连、档案唤醒、重新识别和 P275MV 两端接口标识。
+- [ ] 🔧 [剪贴板与单页面板](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md)日常验收。离线只补最新有效内容、本机新复制保护、冲突、开关、敏感过滤、真实剪切、系统右键、任务变化时防误触。旧交棒打包和分页验收以当前设计取代。
+- [ ] 🔧 Windows 托盘浮层锚点正确、无首帧闪动，单页内容超出时可滚动。Mac 核对菜单栏定位。
+- [ ] 🔧 [亮度与声音](docs/superpowers/specs/2026-10-27-display-levels-design.md)第 1–6 项。
+- [ ] 🔧 [文件快传](docs/superpowers/specs/2026-10-19-file-transfer-design.md)第 1–6 项中仍适用的场景，按当前单页面板验收。
+- [ ] 验证新版 macOS 和 Windows 安装包内的 CLI 与系统菜单入口，检查安装、升级和卸载。
+- [ ] 🔧 [安装器](docs/superpowers/specs/2026-10-18-installer-design.md)第 1–5 项。
+- [ ] 🔧 [应用更新](docs/superpowers/specs/2026-10-18-in-app-update-design.md)第 1–6 项。
+- [ ] 🔧 在已配对的 Windows 真机上验收[隔离实例](docs/superpowers/specs/2026-12-18-windows-debug-design.md)，确认不影响日常面板。
+- [ ] Mac 命令行 agent 在 `--debug-control` 下收到 SIGTERM 后清理本次会话目录与 active 标记。
+- [ ] 🔧 原 Linux 环境复核 `sends_a_folder_and_files_with_rename_on_conflict` 偶发 `Connection reset by peer` 导致结果为 `Canceled`。已改为双向等待 TLS 关闭，Mac / Windows 回归通过。
+
+## P2 · Android 主动分享与桌面控制
+
+双电脑交棒稳定后再启动。先写移动端设计，按实际手机验证，维持局域网直连。
+
+- [ ] 定义设备能力和逐项授权。手机不持棒、不进入热键轮换、不自动同步电脑剪贴板，在线不让电脑长期保持唤醒。
+- [ ] 🔧 Android 前台发现、配对和状态查询。覆盖局域网权限被拒、断网重连、解除配对。
+- [ ] 🔧 从系统分享入口发送照片、文件、文字和链接。显示「当前电脑」及名称，状态不明时手选，目标变化时防误投。
+- [ ] 🔧 Mac / Windows 向前台手机回传文件，验证实际保存、拒绝、断线和重试。
+- [ ] 🔧 手机独立唤醒电脑或请求交棒。仅持棒电脑可执行切源，目标不可达时提示限制。
+
+## P3 · 需求或环境具备后评估
+
+- [ ] 后台任务完成和待确认提醒，先验证 CLI 事件在当前电脑送达，再评估手机通知、锁屏、休眠和预定义任务回传。
+- [ ] 🔧 合盖 Mac 切走后能否捕获有效画面，先验证再决定是否做按需预览。
+- [ ] 🔧 电池供电下的 Mac Wi-Fi 唤醒。与接电长睡分开记录。
+- [ ] 🔧 HP D27k 复测 DDC 读写；Windows 多屏按[显示器面板](docs/superpowers/specs/2026-10-16-display-panel-design.md)第 4 项验收。
+- [ ] 读取 capabilities 识别输入口。
+- [ ] 评估 `DisplayInfo::select` 按完整 ID 或序列号区分同型号显示器，改核心匹配逻辑前确认。
+- [ ] 多台显示器按整机交棒（沿用 2026-10-19 决定）。具备环境后先设计各屏编码学习、持棒判定、部分失败恢复与面板展示。
+- [ ] 按需评估 HID 唤醒配件、软件键鼠、不切屏模式及三台以上电脑轮换。
+
+## 已完成记录
+
+<details>
+<summary>展开历史实现与已确认的硬件结果</summary>
+
+以下保留当时的实现记录。现行行为以主设计及专项设计为准。
+
+### 硬件原型
 
 - [x] Mac 端 DDC 读写
 - [x] 🔧 实测 P275MV：USB-C / DP 的输入源编码，KVM 是否跟随输入源（[记录](docs/research/2026-10-16-p275mv-ddc-probe.md)：KVM 跟随已证实；USB-C `0x0F`、DP `0x10`，不撞码，2026-10-17 用户在 Windows 上实测）
 - [x] Mac DDC 请求连发两次：P275MV 只收到一次请求时回 Null Message
-- [ ] 🔧 用新 DDC 实现在 HP D27k 上复测 `get-input` / `set-input`
 - [x] 合盖 Mac 切回时外接屏短暂消失触发合盖睡眠，IOKit `kPMSetClamshellSleepState` 会被 powerd 覆盖而失效：设计文档改为以 `pmset -a disablesleep 1` 为 `stay_awake` 主路径
 - [x] 🔧 手动 `sudo pmset -a disablesleep 1` 后合盖切走再切回，Mac 不睡、切回后不开盖画面恢复（2026-10-16 用户确认）
 - [x] Mac `stay_awake` 主路径：经 sudoers 规则执行 `sudo -n pmset -a disablesleep 1/0`，去掉 IOKit 合盖控制；规则缺失时只记警告；标记文件挪到 `~/Library/Application Support/DeskBaton/`；`deskbaton-cli sleep-helper install / uninstall / status`
 - [x] 🔧 装好 sudoers 规则后用 `deskbaton-cli stay-awake` 复测合盖切走再切回：Mac 不睡，不开盖画面恢复（2026-10-16 用户确认）
 - [x] 收到 SIGTERM / SIGHUP / Ctrl+C 时释放 `AwakeGuard`：agent 的 `ctrlc` 开 `termination` 特性；CLI `stay-awake` 等待信号或到期后再释放。否则 `SleepDisabled` 残留到下次启动
-- [ ] 🔧 在 Windows 上停留超过 Mac 的 `displaysleep` 后切回：`stay_awake` 已在对端在线期间持 `PreventUserIdleDisplaySleep`，待合盖实测 USB-C 仍有视频、KVM 交键鼠
 - [x] Mac `stay_awake`：IOKit 合盖睡眠控制 + 防空闲睡眠断言
 - [x] Mac 启动时检查并清理残留的睡眠设置
 - [x] 🔧 验收清单第 1 项：合盖 Mac 切到 Windows，5 分钟内切回不用开盖（2026-12-19 用户确认）
 - [x] Windows 端 DDC 读写（Dxva2，型号和序列号取自注册表 EDID）+ `wake_display`
 - [x] CI 手动触发的 Windows 构建（`windows-build.yml`），产出 `deskbaton-cli.exe`、`deskbaton.exe`、`deskbaton-gui.exe` 供实测
-- [ ] 🔧 到 Windows 机器上跑 `deskbaton-cli displays / get-input / set-input` 验证
 - [x] 🔧 实测免配件唤醒：Windows 发 Wi-Fi 魔术包可唤醒合盖睡眠的 Mac，睡 45 秒、约 30 分钟均通过，不需要睡眠代理和 Bonjour 服务（2026-10-17 用户实测，[记录](docs/research/2026-10-17-mac-wifi-wol-probe.md)）；KVM 键盘、蓝牙路径不再必测
 - [x] 把 HP D27k 实测记录到 `docs/research/2026-10-16-hp-d27k-ddc-probe.md`（切走后是否自动切回待用户确认）
 
-## P1 · M1 命令行交棒
+### 命令行交棒
 
 - [x] `baton-core`：补 `channel.rs`（`ChannelId`）、`participant.rs`（`HandoffParticipant`）、`event.rs`（`Event`），`PeerLink` 改为事件驱动
 - [x] `Coordinator` 交棒流程（设计 6.2 第 1–10 步），用假实现单测正常交棒、各类超时、掉线、唤醒失败、并发热键
@@ -32,55 +108,43 @@
 - [x] `peer_offline` 保持唤醒策略：对端离线时释放 `AwakeGuard`
 - [x] `baton-agent`：组装各平台实现、全局热键、写死对端地址（`config.example.toml`）
 - [x] 本机回环地址上两个 agent 跑通握手、心跳、双向交棒与随身数据（`crates/baton-agent/tests/loopback.rs`）
-- [ ] 🔧 验收清单第 1、3、4 项
 
-## P2 · M2 可用版本
+### 桌面应用与双端联调
 
 - [x] `baton-clipboard`：`ClipboardAccess`（clipboard-rs）+ `ClipboardSync`，防回传、超限跳过、敏感标记跳过；本机开关写入 `state.toml`（[设计](docs/superpowers/specs/2026-10-17-clipboard-design.md)）
-- [ ] 🔧 剪贴板设计验收清单第 1–5 项（交棒时同步；已被实时设计取代，该项随实时验收一起勾）
 - [x] 剪贴板实时同步（[设计](docs/superpowers/specs/2026-10-18-clipboard-realtime-design.md)）：按对端发件箱、上线冲刷；面板只在设备行显示待发条数，不展示内容
-- [ ] 🔧 剪贴板实时同步真机验收（[新版设计第 2 节](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md)）：首次粘贴、离线仅补最新一项、本机新复制保护、冲突恢复、开关与敏感过滤，交棒不受影响。
 - [x] 修复防回传误过滤，依次复制 A、B、A 时对端收到最后一次 A。区分主动重复制与程序回写并补回归测试（[复现记录](docs/research/2026-12-19-clipboard-file-interaction.md)）。
 - [x] 剪贴板每个对端只保留最新有效内容，离线待发固定 10 分钟自动丢弃，无配置项。重连不覆盖本机新复制。覆盖过期边界、睡眠、首次重连读到新值、双方离线复制和慢图晚到的回归测试（[同步策略](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md) · [复现记录](docs/research/2026-12-19-clipboard-file-interaction.md)）。
-- 配对与设备档案（[设计](docs/superpowers/specs/2026-10-17-pairing-design.md)），按顺序推进：
+- 配对与设备档案（[设计](docs/superpowers/specs/2026-10-17-pairing-design.md)）：
   - [x] 持久化 TLS 身份、`peers.toml` 设备档案、握手 v3（承诺式配对码、信任判定、令牌自动配对），`PROTOCOL_VERSION` 升到 3
   - [x] 档案驱动唤醒：启动时把档案设备交给协调器，`wol_mac` 档案优先，`WakeTarget.last_ip`；`hello.wol_mac` 上报承载连接的网卡当前 MAC；`WolWaker` 同时发往 `255.255.255.255`、子网广播和最后已知 IP
   - [x] mDNS 广播与浏览，拨号地址依次取 mDNS、档案、配置
   - [x] `baton-agent` 抽成库 `Agent::start`，面板进程内运行 agent 与热键，保留无界面 `deskbaton`
   - [x] 面板「设备」卡片：配对请求（6 位码、同意 / 拒绝）、已配对设备、可配对设备与发起配对、取消配对
-  - [ ] 🔧 配对设计验收清单第 1–5 项
-- 零配置（[设计](docs/superpowers/specs/2026-10-17-zero-config-design.md)），按顺序推进：
+- 零配置（[设计](docs/superpowers/specs/2026-10-17-zero-config-design.md)）：
   - [x] 本机输入源编码自动学习：`InputActivity` 端口与 macOS / Windows 实现、`InputCodeLearner`、`state.toml`、协议 v5 `input_code` 消息、协调器本机编码可变
   - [x] 自动拨号未配对设备，配对请求去掉配对码，「可配对」按钮改为「连接」
   - [x] 面板「电脑」卡片：按电脑列出、点对端交棒（`Event::HandoffTo`）、「重新识别本机接口」
   - [x] 面板随交棒刷新：本机或对端持棒状态落定时通知面板重读显示器，状态变化立即补发心跳；本机不持棒时按对端心跳高亮持棒的电脑（零配置设计 5.4）
-  - [ ] 🔧 零配置设计验收清单第 1–5 项
 - [x] 离线 Windows 直接切输入源、超时不切回；Windows `stay_awake` 用 PowerRequest 拦住系统睡眠（[设计](docs/superpowers/specs/2026-10-18-offline-switch-design.md)）
-  - [ ] 🔧 关机后按电源、未进桌面时从 Mac 点 Windows，立刻看到开机或登录画面
-  - [ ] 🔧 人在 Mac 上超过 Windows 空闲睡眠时间，Windows 不睡，能切回去
 - [x] Windows 自验第 1 层：`scripts/check-windows.sh` 在 Mac 上用 cargo-xwin 跑 Windows 目标 clippy，`ship.sh` 在 Mac 上接入
 - [x] 按需 CI：`scripts/verify-ci.sh` 默认只跑 Windows，`--full` 检查 Windows 和 macOS，`--pack [windows|macos|all]` 单独打包。复用可用的同范围验证，Windows 验证包执行安装冒烟
 - [x] 最小 CI：本地 `scripts/windows-dev.sh verify` 一键回归，普通 main 推送只检查 Windows，文档跳过，PR 和正式发布检查 Windows 和 macOS，取消普通提交的重复打包
 - [x] [日常版双端更新与回滚](docs/superpowers/specs/2026-12-19-local-iteration-design.md)：本地并行构建、原位更新、失败恢复和在线校验
 - [x] 前端热更新：显式开发会话内自动刷新面板，发布版继续内嵌资源
 - [x] Windows 远程调试脚本（[设计](docs/superpowers/specs/2026-12-18-windows-debug-design.md)）：经 SSH 构建部署独立开发版、在登录会话里启动面板、取日志和截图、回归与回退
-  - [ ] 🔧 在已配对的 Windows 真机上验收测试实例，确认不影响日常面板
-  - [ ] 🔧 单独验收真实显示器的自动交棒往返与故障恢复
   - [x] 运行中的 agent 提供本地控制入口（查询持棒 / 对端状态、触发交棒），供远程脚本断言
-  - [ ] Mac 命令行 agent 在 `--debug-control` 下收到 SIGTERM 后清理本次会话目录与 active 标记
 - [x] 托盘通知、开机自启（面板「本机」卡片，见 `docs/superpowers/specs/2026-10-17-panel-settings-design.md`）
-- 安装器（[设计](docs/superpowers/specs/2026-10-18-installer-design.md)），按顺序推进：
+- 安装器（[设计](docs/superpowers/specs/2026-10-18-installer-design.md)）：
   - [x] `tauri.conf.json` 打开 bundle：`productName` 改为 DeskBaton，`targets` 为 dmg + nsis，Windows `currentUser`
   - [x] NSIS 钩子写入 / 删除 HKCU Run 键
   - [x] macOS 安装版首次启动用 `SMAppService` 登记登录项；开发版维持 LaunchAgent
   - [x] `baton-sleep-helper` + 安装版经助手执行 pmset；开发版维持 sudoers
-  - [ ] 加固睡眠助手 XPC，检查调用方身份并拒绝缺失或类型错误的 disablesleep 字段
   - [x] `pack.yml` 在 main / 手动触发时打 `.dmg` 与 NSIS，上传后改名为设计第 3 节文件名；删除 `windows-build.yml`
   - [x] CI：非 macOS clippy 不再因 `SleepPrivileges` 死代码失败；`beforeBundleCommand` 按仓库根找脚本，Windows 打包装时去掉该钩子
   - [x] CI：Linux 链路测试不再抢已释放端口；Pack 在 workspace `target/` 下找安装包
   - [x] Windows 安装目录实为 `%LOCALAPPDATA%\DeskBaton\`、主程序 `deskbaton-gui.exe`（冒烟测试实测）：Run 键与安装版判定改按实际路径，原先自启指向不存在的文件、安装版被判为非安装版而跳过更新
-  - [ ] 🔧 安装器设计验收清单第 1–5 项
-- 程序内自动更新（[设计](docs/superpowers/specs/2026-10-18-in-app-update-design.md)），按顺序推进：
+- 程序内自动更新（[设计](docs/superpowers/specs/2026-10-18-in-app-update-design.md)）：
   - [x] 安装版判定、UpdateSlot、面板检查/升级命令
   - [x] `tauri-plugin-updater` + `latest.json` endpoint + minisign 公钥
   - [x] `pack.yml`：tag `vX.Y.Z` 发 GitHub Release，安装包文件名随 workspace 版本
@@ -93,40 +157,26 @@
   - [x] Windows 检查请求避开 `Accept: application/json` 并给清单 URL 加时间戳；旧 tag 的 `latest.json` 与 latest 对齐
   - [x] Windows 安装版路径忽略大小写 / `\\?\`；`.pref[hidden]` 真正隐藏；未安装版不得宣称已是最新
   - [x] 检查更新不区分安装版：本机卡片始终显示，任意路径都查
-  - [ ] 🔧 更新设计验收清单第 1–6 项
   - [x] tag 构建两个 job 同时创建 Release 会撞 `already_exists`（v0.0.9 Mac job 因此失败，重跑后通过）：先由单独 job 建好 Release，打包 job 只上传
-- [ ] Mac 首次运行检查 `womp` 已开、当前网络的私有 Wi-Fi 地址为「固定」，不满足时提示
-- [ ] 双向睡眠唤醒：三轮 WoL、合盖 Mac 暗唤醒检测、重连前保持唤醒、安装包内睡眠助手完整性检查
-- [ ] 修复合盖 Mac 醒来时旧连接未超时、新连接短暂掉线导致 Windows 取消交棒的问题（已实现，双端真机通过，历史 Linux 文件回环失败单独跟踪）
-- [ ] 🔧 Windows S3 和合盖接电的 Mac 双向唤醒，核对系统日志、配对重连和睡眠设置恢复（[免切屏联调记录](docs/research/2026-12-18-sleep-wake.md)，待用户确认）
 - [x] 🔧 从 Windows 单击切回合盖睡眠的 Mac，不必开盖，外屏及键鼠恢复（2026-12-19 用户确认，[26 秒和 62 秒真睡记录](docs/research/2026-12-18-sleep-wake.md)）
-- [ ] 🔧 Wi-Fi 魔术包唤醒：睡眠超过 1 小时（验收清单第 2 项）、电池供电
-- [ ] 🔧 验收清单第 1–5 项
-- [ ] 多台显示器适配：整机交棒，本机接的所有显示器一起切给对端（2026-10-19 用户确认）。先写设计文档，定各显示器的输入源编码学习、持棒判定、部分显示器切换失败的处理和面板展示；同型号区分依赖「待定」里的 `DisplayInfo::select` 按 id / 序列号匹配
 
-## 显示器面板（`docs/superpowers/specs/2026-10-16-display-panel-design.md`）
+### 显示器面板
 
 - [x] `display.inputs` 配置项 + `baton-display` 屏幕模式（macOS CoreGraphics、Windows EnumDisplaySettings）
 - [x] `baton-gui`：Tauri 托盘面板，显示器信息 + 输入源切换
 - [x] 🔧 面板硬件验收清单第 1–3 项（Mac mini + 两台 HP D27k，2026-10-16 用户确认）
 - [x] Windows 面板与 `deskbaton-cli displays` 显示物理分辨率与系统缩放比例（原先按 DPI 换算成逻辑分辨率，且 CLI 读不到真实 DPI）
-- [ ] 🔧 面板硬件验收清单第 4 项（Windows）
 - [x] 输入源按钮标出占用的设备（本机 / 已配对设备的名称与系统）；`hello` 增 `platform`，`PROTOCOL_VERSION` 升到 4
-- [ ] 🔧 P275MV + 本机配置（USB-C `0x0F`）下面板显示「USB-C · 本机」；与 Windows 配对后，其输入口标出设备名和 Windows
 - [x] 设备上线、下线或档案变化时刷新输入源按钮上的设备（随零配置「电脑」卡片一起完成：`devices-changed` 后合并刷新）
-- [ ] 读取 capabilities 字符串自动识别输入口
-- 亮度与声音（[设计](docs/superpowers/specs/2026-10-27-display-levels-design.md)，[调研](docs/research/2026-10-27-brightness-volume-landscape.md)），按顺序推进：
+- 亮度与声音（[设计](docs/superpowers/specs/2026-10-27-display-levels-design.md)，[调研](docs/research/2026-10-27-brightness-volume-landscape.md)）：
   - [x] `baton-display`：通用 Get / Set VCP 与「不支持」判定；`levels.rs` 路径选择、换算、假后端单测
   - [x] 软件调光：macOS `native/gamma.m`、Windows `SetDeviceGammaRamp`；`state.toml` 的 `dimmed_displays`，退出与启动时复原
   - [x] macOS / Windows 跟随系统默认输出调音量和静音，Mac 写亮度后回读确认，亮度和音量独立报错
   - [x] 🔧 Mac + P275MV：显示器菜单亮度置灰时，日常版面板使用「系统亮度」。独立读到 100% → 55% → 100%，用户确认画面明显变暗并恢复。
   - [x] 面板：`read_levels` / `set_level` 与写入合并；「显示器」分页「亮度与声音」卡片
-  - [ ] 🔧 设计验收清单第 1–6 项
 - [x] Windows 任务栏浮层 + 共享主题 token（[设计](docs/superpowers/specs/2026-10-18-panel-platform-chrome-design.md)）
-  - [ ] 🔧 Windows：面板对准托盘图标、任务栏上方，打开无 480 高闪帧
-  - [ ] 🔧 切分页高度不变，内容超出则滚动
 
-## 文件快传（[设计](docs/superpowers/specs/2026-10-19-file-transfer-design.md)），按顺序推进
+### 文件快传
 
 - [x] 设计文档与 LocalSend 协议调研（[记录](docs/research/2026-10-19-localsend-protocol.md)）
 - [x] 核心：`files` 会话状态机、请求摘要、路径清洗（全角替换、保留名、结尾空格和点）、顶层同名改名、空间判定；`file_*` 消息、协议 v6；`Event::WakeFor`；`state.toml` 的 `file_auto_accept` / `file_receive_dir`
@@ -144,16 +194,5 @@
 - [x] 将会话日志初始化移入主实例，重复转发 `--send` 不截断日志。Mac 回归见 `scripts/check-macos-send.py`。
 - [x] 文件连接沿用控制连接的拨号方向，覆盖只有一端可入站时的双向传输、令牌校验和落盘。
 - [x] [Mac / Windows 隔离联调](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md#7-实现与联调记录)通过，跨机 TLS 双向文本和分块图片通道、目录落盘与内容一致、两端面板快捷发送、CLI 和 Yazi。Windows 另测非交互会话系统剪贴板。
-- [ ] 🔧 Mac / Windows 日常桌面验收。双方升级后确认应用首次粘贴、系统右键、真实剪切、托盘上下锚点、焦点与任务变化时的误触。
-- [ ] 验证新版 macOS 和 Windows 安装包内的 CLI 与系统菜单入口，检查安装、升级和卸载。
-- [ ] 🔧 文件快传设计验收清单第 1–6 项
-- [ ] 回环测试 `sends_a_folder_and_files_with_rename_on_conflict` 在原 Linux CI 上偶发失败：接收端读到 `Connection reset by peer`，结果成了 `Canceled { by_peer: true }` 而不是 `Done`；已改为双向等待 TLS 关闭，Mac / Windows 回归通过，原 Linux 环境仍待复核
 
-## P3 · M3 扩展（另立设计文档）
-
-- [ ] HID 唤醒配件（Wi-Fi 魔术包不可用时的备选）
-- [ ] 软件键鼠模式、不切屏模式、多机器
-
-## 待定
-
-- [ ] `DisplayInfo::select` 支持按完整 id / 序列号匹配，解决同型号多显示器无法区分（改核心匹配逻辑，需确认）
+</details>

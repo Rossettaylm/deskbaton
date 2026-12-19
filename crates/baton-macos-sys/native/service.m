@@ -25,6 +25,12 @@ int32_t deskbaton_login_item_set(int32_t enabled) {
     return ok ? DESKBATON_OK : DESKBATON_ERR_IO;
 }
 
+int32_t deskbaton_helper_enabled(void) {
+    SMAppService *svc =
+        [SMAppService daemonServiceWithPlistName:@"io.github.rossettaylm.deskbaton.sleep.plist"];
+    return svc.status == SMAppServiceStatusEnabled;
+}
+
 int32_t deskbaton_helper_register(void) {
     SMAppService *svc =
         [SMAppService daemonServiceWithPlistName:@"io.github.rossettaylm.deskbaton.sleep.plist"];
@@ -57,7 +63,10 @@ int32_t deskbaton_helper_set_sleep_disabled(int32_t disabled) {
     xpc_connection_send_message_with_reply(
         conn, req, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(xpc_object_t incoming) {
             if (incoming && xpc_get_type(incoming) == XPC_TYPE_DICTIONARY) {
-                rc = (int32_t)xpc_dictionary_get_int64(incoming, "rc");
+                xpc_object_t value = xpc_dictionary_get_value(incoming, "rc");
+                if (value && xpc_get_type(value) == XPC_TYPE_INT64 && xpc_int64_get_value(value) == 0) {
+                    rc = DESKBATON_OK;
+                }
             }
             dispatch_semaphore_signal(done);
         });

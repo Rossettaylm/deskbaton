@@ -63,9 +63,8 @@ impl Agent {
         {
             return Err(Error::Net("目标未配对或离线".into()));
         }
-        self.events()
-            .send(Event::HandoffTo(DeviceId(peer.to_owned())))
-            .map_err(|_| Error::Input("协调器已退出".into()))
+        self.handoffs.request(Some(DeviceId(peer.to_owned())))?;
+        Ok(())
     }
 
     fn arm_return(&self, peer: DeviceId) -> Result<Value> {
@@ -85,7 +84,7 @@ impl Agent {
         if armed.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return Err(Error::Input("正在等待自动交回".into()));
         }
-        let events = self.events();
+        let handoffs = self.handoffs();
         let hold = Duration::from_secs(if self.lab.is_some() { 1 } else { 5 });
         thread::Builder::new()
             .name("return-baton".into())
@@ -108,7 +107,7 @@ impl Agent {
                             if held_since.get_or_insert_with(Instant::now).elapsed() >= hold
                                 && !source.holding
                             {
-                                let _ = events.send(Event::HandoffTo(peer));
+                                let _ = handoffs.request(Some(peer));
                                 armed.store(false, std::sync::atomic::Ordering::Release);
                                 return;
                             }
@@ -156,6 +155,7 @@ impl Agent {
                     .collect();
                 Ok(json!({
                     "name":self.me(), "pid":std::process::id(), "lab":self.lab.is_some(),
+                    "handoff":self.handoffs.snapshot(),
                     "state":self.link().local_state(), "input_code":self.local_input_code(),
                     "clipboard_sync":self.clipboard_sync(), "peers":peers
                 }))

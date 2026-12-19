@@ -65,7 +65,9 @@
         <section class="card computers-card">
           <h3><span id="ports-title">输入源</span><small id="ports-sub"></small></h3>
           <div class="ports" id="ports"></div>
+          <div id="handoff-status" role="status" hidden></div>
           <button class="btn" id="connect" hidden>连接电脑</button>
+          <div id="wake-setup" class="wake-advice" hidden></div>
         </section>
         <section class="card levels" id="levels" hidden>
           <div class="levels-head">
@@ -140,6 +142,10 @@
             <input id="pref-notify" type="checkbox" />
           </label>
         </section>
+        <details id="wake-check" class="card" hidden>
+          <summary>合盖唤醒检查</summary>
+          <div id="wake-advice" class="wake-advice"></div>
+        </details>
         <section class="card prefs">
           <label class="pref">
             <span>同步剪贴板</span>

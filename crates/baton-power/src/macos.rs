@@ -98,13 +98,14 @@ impl PowerControl for MacPower {
     }
 
     fn restore_sleep(&self) -> Result<()> {
-        let marker = marker();
-        if !marker.exists() || STAY_AWAKE.is_on() {
+        if STAY_AWAKE.is_on() {
             return Ok(());
         }
-        sleep_helper::set_sleep_disabled(false)?;
-        let _ = fs::remove_file(marker);
-        Ok(())
+        restore_lid(
+            &marker(),
+            sleep_helper::sleep_disabled,
+            sleep_helper::set_sleep_disabled,
+        )
     }
 }
 
@@ -124,39 +125,57 @@ fn marker_in(home: Option<&Path>) -> PathBuf {
 fn begin() -> Result<()> {
     // SAFETY: 无参数。
     check(unsafe { sys::deskbaton_stay_awake_begin() }, "保持唤醒")?;
-    match sleep_helper::sleep_disabled() {
-        // 用户自己设置的值不归我们管，也就不留标记、不在结束时恢复。
-        Ok(true) => return Ok(()),
-        Ok(false) => {}
-        Err(e) => log::warn!("读取 SleepDisabled 失败，按未设置处理：{e}"),
-    }
-    let marker = marker();
-    if let Some(dir) = marker.parent() {
-        let _ = fs::create_dir_all(dir);
-    }
-    if let Err(e) = fs::write(&marker, std::process::id().to_string()) {
-        log::warn!("写入睡眠恢复标记失败，异常退出后可能需要手动恢复：{e}");
-    }
-    if let Err(e) = sleep_helper::set_sleep_disabled(true) {
-        let _ = fs::remove_file(&marker);
-        log::warn!("只阻止了空闲睡眠，合盖的 Mac 切回时仍会睡眠：{e}");
+    if let Err(e) = protect_lid(
+        &marker(),
+        sleep_helper::sleep_disabled(),
+        sleep_helper::set_sleep_disabled,
+    ) {
+        log::warn!("只确认了防空闲睡眠，合盖切回时可能睡眠：{e}");
     }
     Ok(())
+}
+
+fn protect_lid(
+    marker: &Path,
+    disabled: Result<bool>,
+    set: impl FnOnce(bool) -> Result<()>,
+) -> Result<()> {
+    if disabled? {
+        return Ok(());
+    }
+    let write_error = |e| Error::Power(format!("写入睡眠恢复标记失败：{e}"));
+    if let Some(dir) = marker.parent() {
+        fs::create_dir_all(dir).map_err(write_error)?;
+    }
+    fs::write(marker, std::process::id().to_string()).map_err(write_error)?;
+    // 助手超时可能发生在 pmset 生效之后，保留标记供释放或启动时复核。
+    set(true)
 }
 
 fn end() {
     // SAFETY: 无参数，可重复调用。
     unsafe { sys::deskbaton_stay_awake_end() };
-    let marker = marker();
-    if !marker.exists() {
-        return;
+    if let Err(e) = restore_lid(
+        &marker(),
+        sleep_helper::sleep_disabled,
+        sleep_helper::set_sleep_disabled,
+    ) {
+        log::warn!("恢复 SleepDisabled 失败，下次启动时重试：{e}");
     }
-    match sleep_helper::set_sleep_disabled(false) {
-        Ok(()) => {
-            let _ = fs::remove_file(marker);
-        }
-        Err(e) => log::warn!("恢复 SleepDisabled 失败，下次启动时重试：{e}"),
+}
+
+fn restore_lid(
+    marker: &Path,
+    read: impl FnOnce() -> Result<bool>,
+    set: impl FnOnce(bool) -> Result<()>,
+) -> Result<()> {
+    if !marker.is_file() {
+        return Ok(());
     }
+    if !matches!(read(), Ok(false)) {
+        set(false)?;
+    }
+    fs::remove_file(marker).map_err(|e| Error::Power(format!("清理睡眠恢复标记失败：{e}")))
 }
 
 fn check(rc: i32, what: &'static str) -> Result<()> {
@@ -170,6 +189,39 @@ fn check(rc: i32, what: &'static str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lid_protection_requires_known_policy_and_durable_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("marker");
+        let forbidden = |_| unreachable!();
+        protect_lid(&marker, Ok(true), forbidden).unwrap();
+        assert!(protect_lid(&marker, Err(Error::Timeout), forbidden).is_err());
+        assert!(protect_lid(dir.path(), Ok(false), forbidden).is_err());
+        assert!(!marker.exists());
+        assert!(
+            protect_lid(&marker, Ok(false), |value| {
+                assert!(value && marker.is_file());
+                Err(Error::Timeout)
+            })
+            .is_err()
+        );
+        assert!(restore_lid(&marker, || Ok(true), |_| Err(Error::Timeout)).is_err());
+        assert!(marker.exists());
+        restore_lid(
+            &marker,
+            || Ok(true),
+            |value| {
+                assert!(!value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!marker.exists());
+        protect_lid(&marker, Ok(false), |_| Ok(())).unwrap();
+        restore_lid(&marker, || Ok(false), forbidden).unwrap();
+        assert!(!marker.exists());
+    }
 
     #[test]
     fn marker_survives_reboot_when_home_is_known() {

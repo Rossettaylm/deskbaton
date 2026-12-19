@@ -1,8 +1,11 @@
 //! 交棒协调器：由 [`Event`] 和时钟驱动的状态机，流程见设计文档第 6 节。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+mod progress;
+pub use progress::{HandoffControl, HandoffProgress, Phase};
+
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -93,6 +96,8 @@ pub struct Coordinator {
     /// 本机输入源编码：配置值，或自动学到的值。
     my_code: Option<InputCode>,
     pending: Option<Pending>,
+    progress: Arc<Mutex<HandoffProgress>>,
+    phase_started: Instant,
     /// `peer_offline`：任一对端在线期间持有的长时 guard。
     awake_for_peers: Option<AwakeGuard>,
     /// `duration`：交出控制权后按秒数计时的 guard。
@@ -115,6 +120,8 @@ impl Coordinator {
             known: HashMap::new(),
             online: HashSet::new(),
             pending: None,
+            progress: Arc::default(),
+            phase_started: Instant::now(),
             awake_for_peers: None,
             awake_after_handoff: None,
             dark_wake: None,
@@ -156,14 +163,19 @@ impl Coordinator {
 
     /// 通过读取显示器当前输入源判断本机是否持棒：读到本机的输入源编码即为持棒。
     pub fn refresh_state(&mut self) -> Result<AgentState> {
+        let result = self.read_position();
+        self.set_state(match result {
+            Ok(Some(_)) => AgentState::Holding,
+            _ => AgentState::Idle,
+        });
+        result.map(|_| self.state)
+    }
+
+    /// Some 是刚确认活跃的本机接口，None 表示读到了其他接口。
+    fn read_position(&self) -> Result<Option<DisplayId>> {
         let mine = self.my_input_code()?;
         let display = self.display_id()?;
-        let state = match self.ports.display.get_input(&display) {
-            Ok(current) if current == mine => AgentState::Holding,
-            _ => AgentState::Idle,
-        };
-        self.set_state(state);
-        Ok(state)
+        Ok((self.ports.display.get_input(&display)? == mine).then_some(display))
     }
 
     /// 处理事件直到收到 [`Event::Shutdown`] 或事件源关闭。
@@ -172,7 +184,7 @@ impl Coordinator {
             if self.my_code.is_none() && self.config.display.mode == DisplayMode::Ddc {
                 log::info!("本机接口尚未识别，在本机操作一次键鼠后自动识别");
             } else {
-                self.notify(&format!("无法确认当前画面所在电脑：{e}"));
+                log::info!("启动时未确认本机持棒：{e}");
             }
         }
         log::info!("{} 启动，状态 {:?}", self.me.0, self.state);
@@ -198,6 +210,7 @@ impl Coordinator {
             }
             self.tick(now);
         }
+        self.advance(Phase::Stopped);
     }
 
     pub fn handle(&mut self, event: Event, now: Instant) {
@@ -213,8 +226,8 @@ impl Coordinator {
                 if matches!(&self.pending, Some(Pending::Waking {target, ..} | Pending::AwaitReady {target, ..}) if *target == peer)
                 {
                     self.pending = None;
-                    self.set_state(AgentState::Holding);
-                    self.notify("已解除配对，停止切换");
+                    let _ = self.refresh_state();
+                    self.fail("已解除配对，停止切换");
                 }
                 self.on_peer_offline(&peer);
                 self.known.remove(&peer);
@@ -228,7 +241,10 @@ impl Coordinator {
                 handoff_id,
                 payload,
             } => self.on_data(from, channel, handoff_id, payload),
-            Event::Shutdown => {}
+            Event::Shutdown => {
+                self.pending = None;
+                self.advance(Phase::Stopped);
+            }
         }
     }
 
@@ -236,7 +252,8 @@ impl Coordinator {
     pub fn tick(&mut self, now: Instant) {
         match self.pending.take() {
             Some(Pending::Waking { target, deadline }) if now >= deadline => {
-                self.notify(&format!("{} 没有在唤醒后上线，请手动唤醒", target.0));
+                let _ = self.refresh_state();
+                self.fail(&format!("{} 没有在唤醒后上线，请手动唤醒后重试", target.0));
             }
             Some(Pending::AwaitReady {
                 id,
@@ -252,7 +269,8 @@ impl Coordinator {
                 deadline,
                 ..
             }) if now >= deadline => {
-                self.revert(&target, id, "对方没有确认切换", true);
+                self.send_abort(&target, id, "对方没有确认切换");
+                self.recover_after_switch("对方没有确认切换");
             }
             Some(Pending::Receiving {
                 id,
@@ -260,14 +278,19 @@ impl Coordinator {
                 deadline,
                 next_poll,
                 awake,
-            }) if now >= next_poll => {
+            }) if now >= next_poll || now >= deadline => {
                 if self.shows_my_input() {
                     if let Err(e) = self.ports.input.acquire() {
-                        self.notify(&format!("接管键鼠失败：{e}"));
+                        self.discarded = Some(id);
+                        self.set_state(AgentState::Holding);
+                        self.send_abort(&from, id, "对方接管键鼠失败");
+                        self.fail(&format!("画面在本机，接管键鼠失败：{e}。请检查键鼠连接"));
+                        return;
                     }
                     self.send(&from, Message::Taken { handoff_id: id });
                     self.set_state(AgentState::Holding);
                     self.sync_awake();
+                    self.advance(Phase::Received);
                     log::info!("已从 {} 接棒", from.0);
                 } else if now >= deadline {
                     self.send(
@@ -279,6 +302,7 @@ impl Coordinator {
                     );
                     self.discarded = Some(id);
                     self.set_state(AgentState::Idle);
+                    self.advance(Phase::Idle);
                 } else {
                     self.pending = Some(Pending::Receiving {
                         id,
@@ -313,41 +337,37 @@ impl Coordinator {
             log::info!("交棒进行中，忽略本次请求");
             return;
         }
+        let explicit = target.is_some();
+        let target = target.or_else(|| self.pick_target());
+        self.begin(Phase::Checking, target.clone());
+        let was_holding = self.state == AgentState::Holding;
+        let position = self.refresh_state();
         if self.state != AgentState::Holding {
-            // 判定可能已过时（例如上次交棒超时后画面才切过来），按显示器实际输入源重新判定。
-            if let Err(e) = self.refresh_state() {
-                self.notify(&format!("无法确认当前画面所在电脑：{e}"));
-                return;
-            }
-            if self.state != AgentState::Holding {
-                if target.is_some() {
-                    self.notify("画面不在本机，请在当前显示画面的电脑上操作");
-                } else {
-                    log::info!("本机不持棒，忽略热键");
+            if explicit || was_holding || self.my_code.is_none() {
+                match position {
+                    Err(Error::Config(message)) => self.fail(&message),
+                    Err(_) => self.fail("无法确认画面在本机，请用显示器菜单选回本机后重试"),
+                    Ok(_) => self.fail("画面不在本机，请在当前显示画面的电脑上操作"),
                 }
-                return;
+            } else {
+                self.advance(Phase::Idle);
+                log::info!("未确认本机持棒，忽略热键");
             }
+            return;
         }
-        let target = match target {
-            Some(target) if self.known.contains_key(&target) || self.online.contains(&target) => {
-                target
-            }
-            Some(target) => {
-                self.notify(&format!("{} 不是已配对的设备", target.0));
-                return;
-            }
-            None => match self.pick_target() {
-                Some(target) => target,
-                None => {
-                    self.notify("没有可切换的电脑，请先在面板中配对");
-                    return;
-                }
-            },
+        let Some(target) = target else {
+            self.fail("没有可切换的电脑，请先在面板中配对");
+            return;
         };
+        if explicit && !self.known.contains_key(&target) && !self.online.contains(&target) {
+            self.fail(&format!("{} 不是已配对的设备，请先在面板中配对", target.0));
+            return;
+        }
         if self.online.contains(&target) {
             self.start_prepare(target, now, None);
             return;
         }
+        self.advance(Phase::Waking);
         let platform = self.known.get(&target).and_then(|p| p.platform);
         if switches_offline(platform) {
             self.switch_offline(target);
@@ -355,45 +375,54 @@ impl Coordinator {
         }
         match self.wake_peer(&target) {
             Ok(WakeOutcome::Sent) => {
-                self.notify(&format!("{} 不在线，已发送唤醒信号", target.0));
+                log::info!("{} 不在线，已发送唤醒信号", target.0);
                 self.pending = Some(Pending::Waking {
                     target,
                     deadline: now + self.timings.wake_wait,
                 });
             }
-            Ok(WakeOutcome::NeedsUser(message)) => self.notify(&message),
-            Err(e) => self.notify(&format!("{} 不在线，且无法唤醒：{e}", target.0)),
+            Ok(WakeOutcome::NeedsUser(message)) => self.fail(&message),
+            Err(e) => self.fail(&format!("{} 不在线，且无法唤醒：{e}", target.0)),
         }
     }
 
     /// 非 Mac 离线对端：切输入源，不等待对方 agent。
     fn switch_offline(&mut self, target: DeviceId) {
         let Some(target_code) = self.known.get(&target).and_then(|p| p.input_code) else {
-            self.notify(&format!(
+            self.fail(&format!(
                 "{0} 还没识别接口：先用显示器菜单切到 {0}，在它上面操作一次键鼠",
                 target.0
             ));
             return;
         };
         let wake = self.wake_peer(&target);
+        self.advance(Phase::Switching);
+        let display = match self.confirm_source(target_code) {
+            Ok(display) => display,
+            Err(reason) => {
+                self.fail(reason);
+                return;
+            }
+        };
         if let Err(e) = self.ports.input.release(&target) {
-            self.notify(&format!("交出键鼠失败：{e}"));
+            self.fail(&format!("交出键鼠失败：{e}"));
             return;
         }
-        if let Err(e) = self.switch_input(target_code) {
-            let _ = self.ports.input.acquire();
-            self.notify(&format!("未能切换：{e}"));
+        if let Err(e) = self.ports.display.set_input(&display, target_code) {
+            self.recover_after_switch(&format!("切换输入源失败：{e}"));
             return;
         }
         self.set_state(AgentState::Idle);
         let message = match wake {
-            Ok(WakeOutcome::Sent) => format!("已切到 {}（对方不在线，已发送唤醒信号）", target.0),
-            Ok(WakeOutcome::NeedsUser(extra)) => {
-                format!("已切到 {}（对方不在线）。{extra}", target.0)
+            Ok(WakeOutcome::Sent) => {
+                format!("已请求切换到 {}（对方不在线，已发送唤醒信号）", target.0)
             }
-            Err(e) => format!("已切到 {}（对方不在线）。无法唤醒：{e}", target.0),
+            Ok(WakeOutcome::NeedsUser(extra)) => {
+                format!("已请求切换到 {}（对方不在线）。{extra}", target.0)
+            }
+            Err(e) => format!("已请求切换到 {}（对方不在线）。无法唤醒：{e}", target.0),
         };
-        self.notify(&message);
+        self.finish(Phase::OfflineRequested, &message);
     }
 
     fn wake_peer(&self, target: &DeviceId) -> Result<WakeOutcome> {
@@ -442,8 +471,8 @@ impl Coordinator {
             code.map_or_else(|| "未识别".to_owned(), |c| c.to_string())
         );
         self.my_code = code;
-        if self.pending.is_none() && self.refresh_state().is_err() {
-            self.set_state(AgentState::Idle);
+        if self.pending.is_none() {
+            let _ = self.refresh_state();
         }
     }
 
@@ -468,18 +497,19 @@ impl Coordinator {
                 wake_deadline: Some(deadline),
                 ..
             }) if target == *peer => {
-                self.set_state(AgentState::Holding);
+                let _ = self.refresh_state();
                 self.wait_for_reconnect(target, deadline);
             }
             Some(Pending::AwaitReady { id, target, .. }) if target == *peer => {
                 self.abort_before_switch(&target, id, "对方已离线");
             }
-            Some(Pending::AwaitTaken { id, target, .. }) if target == *peer => {
-                self.revert(&target, id, "对方在确认切换前离线", false);
+            Some(Pending::AwaitTaken { target, .. }) if target == *peer => {
+                self.recover_after_switch("对方在确认切换前离线");
             }
             Some(Pending::Receiving { id, from, .. }) if from == *peer => {
                 self.discarded = Some(id);
-                self.set_state(AgentState::Idle);
+                let _ = self.refresh_state();
+                self.advance(Phase::Idle);
             }
             other => self.pending = other,
         }
@@ -489,7 +519,14 @@ impl Coordinator {
         match message {
             Message::Prepare { handoff_id } => self.on_prepare(from, handoff_id, now),
             Message::Ready { handoff_id } => self.on_ready(from, handoff_id, now),
-            Message::Taken { handoff_id } => self.on_taken(&from, handoff_id),
+            Message::Taken { handoff_id } => {
+                if matches!(self.pending, Some(Pending::AwaitTaken{ deadline, .. }) if now >= deadline)
+                {
+                    self.tick(now);
+                } else {
+                    self.on_taken(&from, handoff_id);
+                }
+            }
             Message::Abort { handoff_id, reason } => self.on_abort(&from, handoff_id, &reason),
             Message::Hello { .. }
             | Message::PairCommit { .. }
@@ -525,17 +562,19 @@ impl Coordinator {
     // 唤醒后对端可能仍保有睡前连接，拒绝刚握手的新连接。
     fn wait_for_reconnect(&mut self, target: DeviceId, deadline: Instant) {
         log::info!("等待 {} 唤醒后重新连接", target.0);
+        self.advance(Phase::Reconnecting);
         self.pending = Some(Pending::Waking { target, deadline });
     }
 
     fn start_prepare(&mut self, target: DeviceId, now: Instant, wake_deadline: Option<Instant>) {
         if self.known.get(&target).and_then(|p| p.input_code).is_none() {
-            self.notify(&format!(
+            self.fail(&format!(
                 "{0} 还没识别接口：先用显示器菜单切到 {0}，在它上面操作一次键鼠",
                 target.0
             ));
             return;
         }
+        self.advance(Phase::Preparing);
         let id = new_handoff_id();
         if let Err(e) = self
             .ports
@@ -545,7 +584,7 @@ impl Coordinator {
             if let Some(deadline) = wake_deadline {
                 self.wait_for_reconnect(target, deadline);
             } else {
-                self.notify(&format!("无法联系 {}：{e}", target.0));
+                self.fail(&format!("无法联系 {}：{e}", target.0));
             }
             return;
         }
@@ -561,10 +600,17 @@ impl Coordinator {
 
     /// 接棒方：点亮显示、短时保持唤醒，然后轮询显示器直到画面切过来。
     fn on_prepare(&mut self, from: DeviceId, id: HandoffId, now: Instant) {
-        if matches!(
-            self.pending,
-            Some(Pending::Waking { .. } | Pending::AwaitReady { .. } | Pending::AwaitTaken { .. })
-        ) {
+        if let Some(Pending::Receiving {
+            id: current,
+            from: holder,
+            ..
+        }) = &self.pending
+            && *current == id
+            && *holder == from
+        {
+            return;
+        }
+        if self.pending.is_some() {
             self.send_abort(&from, id, "对方正在切换");
             return;
         }
@@ -594,6 +640,7 @@ impl Coordinator {
             return;
         }
         self.discarded = None;
+        self.begin(Phase::Receiving, Some(from.clone()));
         self.set_state(AgentState::Receiving(id));
         self.pending = Some(Pending::Receiving {
             id,
@@ -610,7 +657,7 @@ impl Coordinator {
             id: pending,
             target,
             deadline,
-            wake_deadline,
+            ..
         }) = &self.pending
         else {
             return;
@@ -618,17 +665,19 @@ impl Coordinator {
         if *pending != id || *target != from || now >= *deadline {
             return;
         }
-        if wake_deadline.is_some() && !self.shows_my_input() {
-            self.pending = None;
-            self.send_abort(&from, id, "无法确认本机仍持棒");
-            self.set_state(AgentState::Idle);
-            self.notify("无法确认画面仍在本机，停止切换");
-            return;
-        }
         self.pending = None;
         let Some(target_code) = self.known.get(&from).and_then(|p| p.input_code) else {
             self.abort_before_switch(&from, id, "对方还没识别接口");
             return;
+        };
+        self.advance(Phase::Switching);
+        let display = match self.confirm_source(target_code) {
+            Ok(display) => display,
+            Err(reason) => {
+                self.send_abort(&from, id, reason);
+                self.fail(reason);
+                return;
+            }
         };
         if let Err(e) = self.ports.input.release(&from) {
             self.abort_before_switch(&from, id, &format!("交出键鼠失败：{e}"));
@@ -642,11 +691,12 @@ impl Coordinator {
             StayAwakeUntil::Duration => self.stay_awake_after_handoff(),
         };
         self.send_participant_data(&from, id);
-        if let Err(e) = self.switch_input(target_code) {
-            let _ = self.ports.input.acquire();
-            self.abort_before_switch(&from, id, &format!("切换输入源失败：{e}"));
+        if let Err(e) = self.ports.display.set_input(&display, target_code) {
+            self.send_abort(&from, id, "切换输入源失败");
+            self.recover_after_switch(&format!("切换输入源失败：{e}"));
             return;
         }
+        self.advance(Phase::Confirming);
         self.pending = Some(Pending::AwaitTaken {
             id,
             target: from,
@@ -665,6 +715,7 @@ impl Coordinator {
             }) if pending == id && target == *from => {
                 self.set_state(AgentState::Idle);
                 self.awake_after_handoff = awake.map(|guard| (target.clone(), guard));
+                self.advance(Phase::Completed);
                 log::info!("已交棒给 {}", target.0);
             }
             other => self.pending = other,
@@ -678,15 +729,14 @@ impl Coordinator {
                 target,
                 ..
             }) if pending == id && target == *from => {
-                self.set_state(AgentState::Holding);
-                self.notify(&format!("未能切换到 {}：{reason}", target.0));
+                self.before_switch_failed(reason);
             }
             Some(Pending::AwaitTaken {
                 id: pending,
                 target,
                 ..
             }) if pending == id && target == *from => {
-                self.revert(&target, id, reason, false);
+                self.recover_after_switch(reason);
             }
             Some(Pending::Receiving {
                 id: pending,
@@ -694,7 +744,8 @@ impl Coordinator {
                 ..
             }) if pending == id && holder == *from => {
                 self.discarded = Some(id);
-                self.set_state(AgentState::Idle);
+                let _ = self.refresh_state();
+                self.advance(Phase::Idle);
                 log::info!("{} 中止交棒：{reason}", holder.0);
             }
             other => self.pending = other,
@@ -723,33 +774,55 @@ impl Coordinator {
         });
     }
 
-    /// 切换输入源之前失败：本机仍然持棒。
-    fn abort_before_switch(&mut self, target: &DeviceId, id: HandoffId, reason: &str) {
-        self.send_abort(target, id, reason);
-        self.pending = None;
-        self.set_state(AgentState::Holding);
-        self.notify(&format!("未能切换：{reason}"));
+    fn confirm_source(
+        &mut self,
+        target: InputCode,
+    ) -> std::result::Result<DisplayId, &'static str> {
+        match self.read_position() {
+            Ok(Some(_)) if Some(target) == self.my_code => {
+                self.set_state(AgentState::Holding);
+                Err("两台电脑的接口相同，请在各自电脑上重新识别接口")
+            }
+            Ok(Some(display)) => Ok(display),
+            result => {
+                self.set_state(AgentState::Idle);
+                Err(if result.is_err() {
+                    "无法确认画面仍在本机，请用显示器菜单选回本机后重试"
+                } else {
+                    "画面不在本机，请在当前显示画面的电脑上操作"
+                })
+            }
+        }
     }
 
-    /// 输入源可能已经切走：尽力切回本机，再按显示器实际状态判定是否持棒。
-    fn revert(&mut self, target: &DeviceId, id: HandoffId, reason: &str, tell_peer: bool) {
-        self.pending = None;
-        if tell_peer {
-            self.send_abort(target, id, reason);
-        }
-        if let Err(e) = self
-            .my_input_code()
-            .and_then(|code| self.switch_input(code))
-        {
-            log::warn!("切回本机失败：{e}");
-        }
-        if let Err(e) = self.ports.input.acquire() {
-            log::warn!("收回键鼠失败：{e}");
-        }
-        if self.refresh_state().is_err() {
-            self.set_state(AgentState::Idle);
-        }
-        self.notify(&format!("未能切换：{reason}，已尝试切回本机"));
+    fn abort_before_switch(&mut self, target: &DeviceId, id: HandoffId, reason: &str) {
+        self.send_abort(target, id, reason);
+        self.before_switch_failed(reason);
+    }
+
+    fn before_switch_failed(&mut self, reason: &str) {
+        let _ = self.refresh_state();
+        self.fail(&format!(
+            "未切换：{reason}。请确认对方已运行 DeskBaton 后重试"
+        ));
+    }
+
+    /// 写入报错也可能已生效，不能从非活跃口反切或收回键鼠。
+    fn recover_after_switch(&mut self, reason: &str) {
+        let next = match self.refresh_state() {
+            Ok(AgentState::Holding) => match self.ports.input.acquire() {
+                Ok(()) => "已恢复本机控制，可以重试",
+                Err(e) => {
+                    self.fail(&format!(
+                        "{reason}。画面在本机，收回键鼠失败：{e}，请检查键鼠连接"
+                    ));
+                    return;
+                }
+            },
+            Ok(_) => "画面已离开本机，未确认接棒。若无画面，请用显示器菜单选回本机",
+            Err(_) => "画面位置未知，请用显示器菜单选回本机后重试",
+        };
+        self.fail(&format!("{reason}。{next}"));
     }
 
     fn stay_awake_after_handoff(&self) -> Option<AwakeGuard> {
@@ -851,15 +924,7 @@ impl Coordinator {
     }
 
     fn shows_my_input(&self) -> bool {
-        let (Ok(mine), Ok(display)) = (self.my_input_code(), self.display_id()) else {
-            return false;
-        };
-        matches!(self.ports.display.get_input(&display), Ok(current) if current == mine)
-    }
-
-    fn switch_input(&self, code: InputCode) -> Result<()> {
-        let display = self.display_id()?;
-        self.ports.display.set_input(&display, code)
+        matches!(self.read_position(), Ok(Some(_)))
     }
 
     fn my_input_code(&self) -> Result<InputCode> {

@@ -118,15 +118,24 @@ impl Machines {
             self.my_code,
             false,
         );
-        Some(
-            std::iter::once(local)
-                .chain(
-                    peers
-                        .into_iter()
-                        .map(|p| view(&p.name, p.platform, false, p.online, p.code, p.holding)),
+        let mut computers: Vec<_> = std::iter::once(local)
+            .chain(peers.into_iter().map(|p| {
+                view(
+                    &p.name,
+                    p.platform,
+                    false,
+                    p.online,
+                    p.code,
+                    p.online && p.holding,
                 )
-                .collect(),
-        )
+            }))
+            .collect();
+        if computers.iter().filter(|c| c.active).count() > 1 {
+            for computer in &mut computers {
+                computer.active = false;
+            }
+        }
+        Some(computers)
     }
 
     /// 显示器只对活跃输入口回读请求，所以读得到的编码就是本机在用的口。
@@ -508,6 +517,26 @@ mod tests {
         };
         assert_eq!(active(None), ["win"]);
         assert_eq!(active(Some(InputCode(0x0F))), ["mbp"]);
+    }
+
+    #[test]
+    fn conflicting_ports_or_heartbeats_do_not_show_two_holders() {
+        let mut m = machines(Some(0x11));
+        assert!(
+            m.computers(&[], Some(InputCode(0x11)))
+                .unwrap()
+                .iter()
+                .all(|c| !c.active)
+        );
+        m.peers[0].holding = true;
+        m.peers[0].online = false;
+        assert!(m.computers(&[], None).unwrap().iter().all(|c| !c.active));
+        m.peers[0].online = true;
+        m.peers.push(PeerMachine {
+            holding: true,
+            ..peer_machine("mac", None, true)
+        });
+        assert!(m.computers(&[], None).unwrap().iter().all(|c| !c.active));
     }
 
     #[test]

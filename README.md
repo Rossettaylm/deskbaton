@@ -1,14 +1,14 @@
 # DeskBaton（交棒）
 
-一台显示器、多台电脑，按一个热键，把画面和键鼠一起交给另一台电脑——包括唤醒合盖睡眠中的 MacBook。
+一台显示器、一套键鼠，在 Mac 和 Windows 之间按热键或点一次电脑名称就能切换。两台电脑通过局域网配对，支持实时同步文字和图片、主动发送文件。
 
-> 状态：早期开发，仅有工程骨架，尚不可用。
+当前重点是单屏双电脑交棒，尤其是接电合盖 MacBook 的唤醒、等待反馈和失败恢复。Android 分享与遥控列入后续规划。
 
 ## 工作方式
 
 - **切画面**：通过 DDC/CI 切换显示器输入源。
-- **切键鼠**：键鼠插在显示器 USB 口上时由显示器内置 KVM 跟随；也预留了纯软件转发模式。
-- **唤醒**：对端睡眠时按配置依次尝试 Wake-on-LAN、HID 唤醒配件、提示用户。
+- **切键鼠**：键鼠接到显示器的 USB 口，需显示器内置 KVM 支持跟随输入源切换。
+- **唤醒**：通过 Wake-on-LAN 尝试唤醒。合盖 Mac 等待重连并准备好再切屏。离线 Windows 在已识别接口时直接切入，方便查看开机或登录画面。
 
 ## 代码结构
 
@@ -17,8 +17,12 @@
 | `baton-core` | 领域类型、协议、配置、端口接口、交棒协调器（与平台无关） |
 | `baton-display` | DDC/CI 输入源控制（Windows / macOS） |
 | `baton-power` | 本机睡眠控制、唤醒对端 |
-| `baton-input` | 键鼠路由：显示器 KVM 模式 / 软件模式 |
+| `baton-input` | 显示器 KVM 键鼠路由，预留软件模式 |
 | `baton-net` | 局域网发现、配对、加密传输 |
+| `baton-clipboard` | 实时剪贴板同步 |
+| `baton-files` | 文件与文件夹收发 |
+| `baton-gui` | 托盘面板，内置 agent |
+| `baton-sleep-helper` | macOS 安装版睡眠助手 |
 | `baton-macos-sys` | macOS 原生胶水（ObjC） |
 | `baton-agent` | 常驻程序 `deskbaton` |
 | `baton-cli` | 调试工具 `deskbaton-cli` |
@@ -41,8 +45,9 @@ deskbaton send --to Windows --wait -- ./附件
 
 ## 文档
 
+- [产品与架构设计](docs/superpowers/specs/2026-10-16-deskbaton-design.md)
+- [单屏双电脑交棒体验与验收](docs/superpowers/specs/2026-12-19-dual-computer-handoff-design.md) · [工作清单](TODO.md)
 - [开源生态调研](docs/research/2026-10-16-kvm-input-switch-landscape.md)
-- [首版设计](docs/superpowers/specs/2026-10-16-deskbaton-design.md)
 
 ## 开发
 

@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+(
+    probe=$(mktemp -d)
+    trap 'rm -f "$probe/xpc"; rmdir "$probe"' EXIT
+    clang -Wall -Werror -fblocks "$(dirname "$0")/../crates/baton-sleep-helper/tests/xpc.c" \
+        -framework Security -framework CoreFoundation -o "$probe/xpc"
+    "$probe/xpc"
+)
+
 app=${1:-target/release/bundle/macos/DeskBaton.app}
 if [[ $app == *.dmg ]]; then
     mount=$(mktemp -d)

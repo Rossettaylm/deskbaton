@@ -204,7 +204,9 @@ pub(super) fn exercise(local: &Agent) -> Result<()> {
     let transfer = |from: &Agent, to: &Agent| -> Result<()> {
         from.debug_handoff(&to.me().0)?;
         wait_until("交棒与心跳", || {
-            from.link.local_state() == AgentState::Idle
+            from.handoffs.snapshot().phase == baton_core::coordinator::Phase::Completed
+                && to.handoffs.snapshot().phase == baton_core::coordinator::Phase::Received
+                && from.link.local_state() == AgentState::Idle
                 && to.link.local_state() == AgentState::Holding
                 && from
                     .link
@@ -295,9 +297,8 @@ mod tests {
         assert!(monitor.set_input(&display, LOCAL).is_err());
     }
 
-    #[test]
-    fn isolated_pair_can_repeat_probes() {
-        let agent = start(
+    fn isolated_pair() -> Agent {
+        start(
             Options {
                 config: Config::default(),
                 data_dir: Default::default(),
@@ -308,7 +309,12 @@ mod tests {
             },
             Monitor::default(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn isolated_pair_can_repeat_probes() {
+        let agent = isolated_pair();
         assert!(agent.link.local_addr().ip().is_loopback());
         assert!(agent.debug_handoff("unknown").is_err());
         exercise(&agent).unwrap();
@@ -323,6 +329,75 @@ mod tests {
                 .debug(crate::control::Action::ReturnWhenHolding { peer: PEER.into() })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn first_clipboard_read_after_handoff_during_file_send() -> Result<()> {
+        let local = isolated_pair();
+        let side = local.lab.as_ref().unwrap();
+        let peer = side.peer.as_ref().unwrap();
+        let other = peer.lab.as_ref().unwrap();
+        wait_until("双端配对", || {
+            local.link.is_online(peer.me()) && peer.link.is_online(local.me())
+        })?;
+        let baseline = ClipboardContent::Text("同步基线".into());
+        side.clipboard.write(&baseline)?;
+        wait_until("剪贴板基线", || {
+            other.clipboard.read().ok() == Some(ClipboardRead::Content(baseline.clone()))
+        })?;
+
+        let file = side.dir.path().join("payload.bin");
+        let bytes = vec![0x5a; 16 * 1024 * 1024];
+        std::fs::write(&file, &bytes).map_err(io_error)?;
+        let id = local.files.send(peer.me(), &[file])?;
+        assert!(
+            local
+                .files
+                .snapshot()
+                .iter()
+                .any(|s| s.id == id && s.phase.is_active())
+        );
+        for (from, to, value) in [
+            (
+                &local,
+                peer.as_ref(),
+                ClipboardContent::Text("继续输入".into()),
+            ),
+            (
+                peer.as_ref(),
+                &local,
+                ClipboardContent::ImagePng(vec![0x42; 64 * 1024]),
+            ),
+        ] {
+            from.lab.as_ref().unwrap().clipboard.write(&value)?;
+            from.handoffs.request(None)?;
+            wait_until("接棒完成", || {
+                from.handoffs.snapshot().phase == baton_core::coordinator::Phase::Completed
+            })?;
+            assert_eq!(
+                to.lab.as_ref().unwrap().clipboard.read()?,
+                ClipboardRead::Content(value)
+            );
+        }
+        wait_until("唯一一批文件送达", || {
+            [peer.as_ref(), &local].iter().all(|agent| {
+                let list = agent.files.snapshot();
+                list.len() == 1
+                    && list[0].id == id
+                    && matches!(
+                        list[0].phase,
+                        Phase::Done {
+                            received: 1,
+                            failed: 0
+                        }
+                    )
+            })
+        })?;
+        assert_eq!(
+            std::fs::read(other.dir.path().join("received/payload.bin")).map_err(io_error)?,
+            bytes
+        );
+        Ok(())
     }
 }
 

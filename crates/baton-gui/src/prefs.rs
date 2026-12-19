@@ -14,6 +14,17 @@ use tauri::{AppHandle, Manager, State};
 use crate::agent::{self, AgentSlot};
 use crate::startup;
 
+#[tauri::command]
+pub async fn wake_advice() -> Vec<&'static str> {
+    #[cfg(target_os = "macos")]
+    if !crate::debug::lab_mode() {
+        return tauri::async_runtime::spawn_blocking(baton_power::sleep_helper::wake_advice)
+            .await
+            .unwrap_or_else(|_| vec!["请核对睡眠助手和接电时的网络唤醒设置。"]);
+    }
+    Vec::new()
+}
+
 #[derive(Serialize)]
 pub struct PrefsView {
     /// 输入框内容；空表示用主机名。

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::debug::default_config_path;
 use baton_agent::{Agent, Options, data_dir_of, hotkey, load_config};
 use baton_core::config::DisplayMode;
-use baton_core::event::Event;
+use baton_core::coordinator::{HandoffProgress, Phase};
 use baton_core::ids::{DeviceId, InputCode};
 use baton_core::ports::Notifier;
 use baton_core::state::AgentState;
@@ -123,10 +123,10 @@ impl AgentSlot {
             return Err(Error::Unsupported("测试实例不注册系统热键"));
         }
         let parsed = hotkey::parse(text)?;
-        let events = self
-            .with_agent(Agent::events)
+        let handoffs = self
+            .with_agent(Agent::handoffs)
             .ok_or_else(|| Error::Config("未能启动".into()))?;
-        hotkey::register(parsed, events)
+        hotkey::register(parsed, handoffs)
     }
 
     pub(crate) fn resume_hotkey(&self) -> Result<()> {
@@ -150,16 +150,6 @@ impl AgentSlot {
     pub fn relearn_input(&self) -> Result<()> {
         self.with_agent(Agent::relearn_input)
             .unwrap_or_else(|| Err(Error::Config("未能启动".into())))
-    }
-
-    /// 与热键走同一流程，目标为 `peer`。
-    pub fn handoff_to(&self, peer: &str) -> Result<()> {
-        let events = self
-            .with_agent(Agent::events)
-            .ok_or_else(|| Error::Config("未能启动".into()))?;
-        events
-            .send(Event::HandoffTo(DeviceId(peer.to_owned())))
-            .map_err(|_| Error::Config("后台已停止".into()))
     }
 
     /// 进程退出前调用：等协调器结束，保证保持唤醒已释放。
@@ -211,7 +201,6 @@ fn try_start(app: &AppHandle, exiting: &Arc<AtomicBool>, notify: Arc<AtomicBool>
         observer: Some(Arc::new(PanelObserver {
             app: app.clone(),
             shown_session: AtomicU64::new(0),
-            was_visible: AtomicBool::new(false),
         })),
         file_observer: Some(Arc::new(PanelFiles {
             app: app.clone(),
@@ -223,7 +212,7 @@ fn try_start(app: &AppHandle, exiting: &Arc<AtomicBool>, notify: Arc<AtomicBool>
         return baton_agent::lab::start(options, monitor);
     }
     let agent = Agent::start(options)?;
-    match hotkey::register(hotkey, agent.events()) {
+    match hotkey::register(hotkey, agent.handoffs()) {
         Ok(registration) => HOTKEY.with(|h| *h.borrow_mut() = Some(registration)),
         Err(e) => {
             log::warn!("{e}");
@@ -243,6 +232,22 @@ struct PanelNotifier {
 }
 
 impl Notifier for PanelNotifier {
+    fn handoff_changed(&self, progress: &HandoffProgress) {
+        let _ = self.app.emit_to(PANEL, "handoff-changed", progress);
+        if progress.phase == Phase::Completed {
+            let app = self.app.clone();
+            let _ = self.app.run_on_main_thread(move || crate::hide_panel(&app));
+        } else if let Some(message) = &progress.message
+            && self.os.load(Ordering::SeqCst)
+            && !self
+                .app
+                .get_webview_window(PANEL)
+                .is_some_and(|w| w.is_visible().unwrap_or(false))
+        {
+            notify::show(message);
+        }
+    }
+
     fn notify(&self, message: &str) {
         log::info!("{message}");
         notice(&self.app, message);
@@ -256,8 +261,6 @@ struct PanelObserver {
     app: AppHandle,
     /// 已为之弹出过面板的最新配对会话；会话编号递增。
     shown_session: AtomicU64,
-    /// 上次通知时本机是否可见，用来认出「刚接棒」。
-    was_visible: AtomicBool,
 }
 
 impl LinkObserver for PanelObserver {
@@ -266,18 +269,6 @@ impl LinkObserver for PanelObserver {
         let Some(slot) = self.app.try_state::<AgentSlot>() else {
             return;
         };
-        let visible = slot.visible();
-        let was_visible = self.was_visible.swap(visible, Ordering::SeqCst);
-        if visible
-            && !was_visible
-            && slot.files.as_ref().is_some_and(|f| {
-                f.snapshot()
-                    .iter()
-                    .any(|s| matches!(s.phase, baton_core::files::Phase::Pending))
-            })
-        {
-            focus_files(&self.app);
-        }
         let newest = slot.link.as_ref().and_then(|link| {
             link.snapshot()
                 .sessions
@@ -356,12 +347,14 @@ impl FileObserver for PanelFiles {
         let _ = self.app.emit_to(PANEL, "files-changed", ());
     }
 
-    /// 本机可见时立刻弹出；不可见时只通知，等接棒再弹。
     fn offered(&self, from: &DeviceId) {
-        if self.visible() {
-            focus_files(&self.app);
-        } else if self.os.load(Ordering::SeqCst) {
-            notify::show(&format!("{} 想发给你一些文件，切过去后处理", from.0));
+        if self.should_notify() {
+            let action = if self.visible() {
+                "请在面板中确认"
+            } else {
+                "切过去后在面板中确认"
+            };
+            notify::show(&format!("{} 想发给你一些文件，{action}", from.0));
         }
     }
 

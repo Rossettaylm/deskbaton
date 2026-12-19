@@ -1,9 +1,9 @@
 //! deskbaton：无界面的常驻 agent，供调试或不需要面板时使用。与面板 deskbaton-gui 不要同时运行。
 
+use baton_core::coordinator::HandoffControl;
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::Sender;
 use std::thread;
 
 use baton_agent::{Agent, Options, control, data_dir_of, hotkey, lab, load_config};
@@ -95,9 +95,9 @@ fn run(args: Args) -> Result<()> {
     })
     .map_err(|e| Error::Config(format!("无法注册退出信号处理：{e}")))?;
     if args.stdin {
-        spawn_stdin_trigger(agent.events());
+        spawn_stdin_trigger(agent.handoffs());
     }
-    let events = agent.events();
+    let handoffs = agent.handoffs();
     let _dispatch = baton_agent::dispatch::start(&agent, args.lab)?;
     let agent = std::sync::Arc::new(agent);
     let _server = if args.debug_control || args.lab {
@@ -114,14 +114,14 @@ fn run(args: Args) -> Result<()> {
             .recv()
             .map_err(|_| Error::Config("测试服务结束".into()));
     }
-    hotkey::run_main_loop(hotkey, events)
+    hotkey::run_main_loop(hotkey, handoffs)
 }
 
-fn spawn_stdin_trigger(events: Sender<Event>) {
+fn spawn_stdin_trigger(handoffs: HandoffControl) {
     thread::spawn(move || {
         eprintln!("[DeskBaton] 按回车交棒");
         for line in std::io::stdin().lock().lines() {
-            if line.is_err() || events.send(Event::Hotkey).is_err() {
+            if line.is_err() || handoffs.request(None).is_err() {
                 break;
             }
         }
