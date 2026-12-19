@@ -181,6 +181,7 @@
   background: var(--hover-strong);
 }
 #home .levels {
+  position: relative;
   margin-inline: -3px;
   padding: 11px 13px;
 }
@@ -215,6 +216,7 @@
   font: 10px var(--mono);
   color: #bdbcb9;
 }
+#transfer-area { display: flow-root; }
 #transfers {
   margin: 10px 0 0;
   gap: 8px;
@@ -531,26 +533,28 @@
   background: var(--card);
   border-radius: var(--radius-card);
 }
-#peer-status summary {
+#peer-status {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
   display: flex;
   align-items: center;
   gap: 11px;
   min-height: 42px;
   padding: 0 5px;
-  list-style: none;
   cursor: pointer;
 }
-#peer-status summary::-webkit-details-marker { display: none; }
 #peer-icon svg { width: 33px; height: 33px; stroke-width: 1.6; }
-#peer-status summary > svg {
+#peer-status > svg {
   flex: none;
   color: #cccac6;
   width: 16px;
   height: 16px;
   stroke-width: 1.75;
 }
-#peer-status summary:hover > svg, #peer-status[open] summary > svg { color: var(--signal-hot); }
-#peer-status summary:focus-visible, #switch-peer:focus-visible {
+#peer-status:hover > svg, #peer-status[aria-expanded="true"] > svg { color: var(--signal-hot); }
+#peer-status:focus-visible, #switch-peer:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 3px;
   border-radius: 7px;
@@ -583,16 +587,30 @@
 #peer-brief span { gap: 4px; }
 #peer-brief span + span { border-left: 1px solid var(--line-hover); padding-left: 10px; }
 #peer-brief svg { flex: none; width: 16px; height: 16px; stroke-width: 1.8; }
+#peer-status[aria-expanded="false"] .collapse,
+#peer-status[aria-expanded="true"] > svg path:not(.collapse) { display: none; }
+
+/* 调节控件保留布局，详情不参与窗口量高。 */
+#peer-fields:not([hidden]) ~ * { visibility: hidden; }
 #peer-fields {
+  position: absolute;
+  inset: 9px 12px;
   display: grid;
-  grid-template-columns: auto 1fr;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: safe center;
+  gap: 5px 18px;
+  overflow: auto;
+  scrollbar-width: thin;
   font-size: 12px;
-  gap: 7px;
+  line-height: 19px;
 }
-#peer-fields dt { color: #a7a7ad; }
+#peer-fields > div {
+  display: flex;
+  gap: 6px;
+  justify-content: space-between;
+}
+#peer-fields > div:first-child { grid-column: 1 / -1; }
+#peer-fields dt { color: #a7a7ad; flex: none; }
 #peer-fields dd { text-align: right; overflow-wrap: anywhere; color: var(--ink); }
 #switch-peer {
   width: 100%;

@@ -357,6 +357,8 @@ async function relearnInput() {
 
 /** @param {boolean} open */
 function settings(open, manage = false) {
+  setPeerDetails(false);
+  releaseTransferHeight();
   if (recordingHotkey) cancelHotkeyRecord();
   closeMenu();
   state.removing = null;
@@ -380,7 +382,6 @@ function render() {
   renderFoot(d);
   renderMenu();
   renderUpdateRow();
-  fit();
 }
 
 /**
@@ -742,7 +743,6 @@ async function refreshPeerStatus() {
     for (const row of previous.paired) row.status = null;
   }
   renderPeerStatus();
-  fit();
 }
 
 async function refreshDevices() {
@@ -876,6 +876,7 @@ async function refreshFiles() {
       );
     }
   }
+  preserveTransferHeight();
   render();
   if (document.hasFocus()) markFilesSeen();
 }
@@ -903,6 +904,7 @@ async function refreshPick() {
   } catch {
     state.pick = null;
   }
+  preserveTransferHeight();
   render();
 }
 
@@ -1117,7 +1119,6 @@ function pickCard() {
     onclick: () => {
       expandedPick = !expandedPick;
       renderTransfers();
-      fit();
       const button = $("transfers").querySelector("button.info");
       if (button instanceof HTMLButtonElement) button.focus({ preventScroll: true });
     },
@@ -1152,7 +1153,7 @@ function renderTransfers() {
   if (cards.length <= 2) expandedJobs = false;
   const visible = expandedJobs ? cards : cards.slice(0, 2);
   if (cards.length > 2) visible.push(h("button", {
-    class:"btn ghost", onclick: () => { expandedJobs = !expandedJobs; renderTransfers(); fit(); },
+    class:"btn ghost", onclick: () => { expandedJobs = !expandedJobs; renderTransfers(); },
   }, expandedJobs ? "收起其他传输" : "另有 " + (cards.length - 2) + " 项传输"));
   box.replaceChildren(.../** @type {Node[]} */ (visible));
   box.hidden = !cards.length;
@@ -1232,6 +1233,13 @@ function computerIcon(platform) {
   return platform === "macos" ? LAPTOP_ICON : MONITOR_ICON;
 }
 
+/** @param {boolean} open */
+function setPeerDetails(open) {
+  $("peer-status").setAttribute("aria-expanded", String(open));
+  $("peer-fields").hidden = !open;
+  if (open) $("peer-fields").scrollTop = 0;
+}
+
 /** @param {PairedStatus | undefined} row */
 function renderDestination(row) {
   const d = selected();
@@ -1241,13 +1249,14 @@ function renderDestination(row) {
   const pair = computers?.length === 2 && local && target && row?.peer.name === target.name;
   const readings = row && peerReadings(row);
   const card = $("destination");
-  const box = /** @type {HTMLDetailsElement} */ ($("peer-status"));
+  const box = $("peer-status");
   const button = /** @type {HTMLButtonElement} */ ($("switch-peer"));
   const busy = handoffBusy();
   $("computers-card").classList.toggle("duo", !!pair);
   card.hidden = !pair && !readings?.brief;
   button.hidden = !pair;
-  if (box.dataset.peer !== row?.peer.fingerprint || busy || card.hidden) box.open = false;
+  if (box.dataset.peer !== row?.peer.fingerprint || busy || card.hidden) setPeerDetails(false);
+  $("levels").hidden = !d && card.hidden;
   box.dataset.peer = row?.peer.fingerprint ?? "";
   if (!row || !readings || card.hidden) return;
 
@@ -1257,8 +1266,8 @@ function renderDestination(row) {
   const fields = readings.fields;
   fields.splice(1, 0, ["系统", system]);
   if (port) fields.push(["接口", port]);
-  $("peer-fields").replaceChildren(...fields.flatMap(([key, value]) =>
-    [h("dt", {}, key), h("dd", {}, value)]));
+  $("peer-fields").replaceChildren(...fields.map(([key, value]) =>
+    h("div", {}, h("dt", {}, key), h("dd", {}, value))));
   $("peer-icon").innerHTML = computerIcon(platform);
   $("peer-name").textContent = name;
   $("peer-name").title = name;
@@ -1491,17 +1500,16 @@ muteSwitch.addEventListener("click", async (event) => {
 /** @param {DisplayView | null} d */
 function renderLevels(d) {
   const card = $("levels");
-  card.hidden = !d;
   const lv = state.levels;
-  if (!d || ((lv.dragging || lv.writing) && lv.id === d.id && d.current_input != null)) return;
-  const away = d.current_input == null;
+  if ((lv.dragging || lv.writing) && lv.id === d?.id && d?.current_input != null) return;
+  const away = d?.current_input == null;
   card.classList.toggle("off", away);
   const rows = $("level-rows");
-  const ready = lv.id === d.id ? lv.card : null;
+  const ready = lv.id === d?.id ? lv.card : null;
   $("level-mute").hidden = away || ready?.muted == null;
   muteSwitch.checked = !!ready?.muted;
-  if (away) {
-    rows.replaceChildren(h("div", { class: "empty" }, "画面不在本机，无法调节"));
+  if (!d || away) {
+    rows.replaceChildren(h("div", { class: "empty" }, d ? "画面不在本机，无法调节" : "未发现显示器，无法调节"));
   } else if (lv.id === d.id && lv.error) {
     rows.replaceChildren(h("div", { class: "empty err" }, lv.error));
   } else if (!ready) {
@@ -1693,11 +1701,24 @@ function renderMenu() {
 function closeMenu() {
   $("menu").hidden = true;
   $("more").setAttribute("aria-expanded", "false");
-  fit();
 }
 
+// Windows 面板向上展开，文件回执自动消失时避免上方按钮滑到指针下。
+function preserveTransferHeight() {
+  if (!document.documentElement.classList.contains("platform-windows") ||
+      $("home").hidden || !document.hasFocus() || !$("panel").matches(":hover")) return;
+  const area = $("transfer-area");
+  area.style.minHeight = area.getBoundingClientRect().height + "px";
+}
+
+function releaseTransferHeight() {
+  $("transfer-area").style.minHeight = "";
+}
+
+$("panel").addEventListener("mouseleave", releaseTransferHeight);
+$("transfers").addEventListener("click", releaseTransferHeight, true);
+
 let fitFrame = 0;
-$("panel").addEventListener("mouseleave", requestFit);
 
 /** @param {Platform} p */
 function applyPlatform(p) {
@@ -1716,17 +1737,16 @@ function requestFit() {
       ? panelRect.height
       : Math.max(panelRect.height, menuRect.bottom - panelRect.top);
     const height = Math.ceil(bottom) || 480;
-    if (document.documentElement.classList.contains("platform-windows") &&
-        height < innerHeight && $("panel").matches(":hover") && !$("home").hidden && document.hasFocus()) return;
     invoke("fit_panel", { height }).catch(() => {
       invoke("fit_panel", { height }).catch(() => {});
     });
   });
 }
 
-function fit() {
-  requestFit();
-}
+// 菜单绝对定位，开合时面板自身尺寸可能不变。
+const panelObserver = new ResizeObserver(requestFit);
+panelObserver.observe($("panel"), { box: "border-box" });
+panelObserver.observe($("menu"), { box: "border-box" });
 
 function reveal() {
   const panel = $("panel");
@@ -1736,11 +1756,9 @@ function reveal() {
 }
 
 $("gear").addEventListener("click", () => { settings(true); $("back").focus(); });
+$("peer-status").addEventListener("click", () => setPeerDetails($("peer-fields").hidden));
 $("back").addEventListener("click", () => { settings(false); $("gear").focus(); });
 $("connect").addEventListener("click", () => settings(true, true));
-$("manage").addEventListener("toggle", fit);
-$("peer-status").addEventListener("toggle", fit);
-$("wake-check").addEventListener("toggle", fit);
 $("quit").addEventListener("click", () => invoke("quit"));
 
 $("more").addEventListener("click", (e) => {
@@ -1748,7 +1766,6 @@ $("more").addEventListener("click", (e) => {
   const menu = $("menu");
   menu.hidden = !menu.hidden;
   $("more").setAttribute("aria-expanded", String(!menu.hidden));
-  fit();
 });
 
 document.addEventListener("click", (e) => {
@@ -1770,9 +1787,10 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") {
     if (!$("menu").hidden) closeMenu();
+    else if (!$("peer-fields").hidden) { setPeerDetails(false); $("peer-status").focus(); }
     else if (state.removing) { state.removing = null; render(); }
     else if (!$("settings").hidden) $("back").click();
-    else if (expandedPick) { expandedPick = false; render(); }
+    else if (expandedPick) { expandedPick = false; releaseTransferHeight(); render(); }
     else if (state.pick && state.pick.revision == null) {
       const button = $("transfers").querySelector("button.close");
       if (button instanceof HTMLButtonElement) button.click();
