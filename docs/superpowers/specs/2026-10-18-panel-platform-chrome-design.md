@@ -166,7 +166,7 @@ baton-gui/src/commands.rs  fit_panel：Windows 仅消费待打开标记后量完
 - 现有居中 / 右缘 / 底部任务栏 / 副屏用例保持原期望值
 - Windows gap 12、底部任务栏：1920×1080、托盘 `(1700, 1048, 36×24)`、面板 360×440 → `(1538, 596)`（水平仍居中图标，不是贴右缘）
 
-**CI**：现有 `fmt` / `clippy -D warnings` / `test`；Linux 继续排除 `baton-gui`。
+**CI**：Windows 和 macOS 均运行 `fmt` / `clippy -D warnings` / `test`。
 
 **手动**
 

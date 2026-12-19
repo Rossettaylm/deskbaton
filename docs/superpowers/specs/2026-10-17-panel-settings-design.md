@@ -161,7 +161,7 @@ baton-macos-sys/native         仅当 macOS 系统通知需要 ObjC 时新增
   - 通知缺省为开
   - `autostart_seeded` 为假时启动会尝试开启；为真且系统已关时不得再开；为真且系统已开时更新路径
   - 「重新识别」清掉 `input_code` 后，名称和热键仍在
-- **CI**：既有 `fmt` / `clippy -D warnings` / `test`；Linux 继续排除 `baton-gui`
+- **CI**：Windows 和 macOS 均运行 `fmt` / `clippy -D warnings` / `test`
 - **手动验收**：
   1. 第一次打开面板后重启系统，登录后面板自动起来；关掉开机自启再重启，不再起来
   2. 在系统登录项里关掉后，再开面板，开关为关且不会自己打开

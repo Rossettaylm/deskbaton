@@ -57,8 +57,8 @@
   - [ ] 🔧 关机后按电源、未进桌面时从 Mac 点 Windows，立刻看到开机或登录画面
   - [ ] 🔧 人在 Mac 上超过 Windows 空闲睡眠时间，Windows 不睡，能切回去
 - [x] Windows 自验第 1 层：`scripts/check-windows.sh` 在 Mac 上用 cargo-xwin 跑 Windows 目标 clippy，`ship.sh` 在 Mac 上接入
-- [x] 按需 CI：`scripts/verify-ci.sh` 默认只跑 Windows，`--full` 检查三平台，`--pack [windows|macos|all]` 单独打包。复用可用的同范围验证，Windows 验证包执行安装冒烟
-- [x] 最小 CI：本地 `scripts/windows-dev.sh verify` 一键回归，普通 main 推送只检查 Windows，文档跳过，PR 和正式发布跑三平台检查，取消普通提交的重复打包
+- [x] 按需 CI：`scripts/verify-ci.sh` 默认只跑 Windows，`--full` 检查 Windows 和 macOS，`--pack [windows|macos|all]` 单独打包。复用可用的同范围验证，Windows 验证包执行安装冒烟
+- [x] 最小 CI：本地 `scripts/windows-dev.sh verify` 一键回归，普通 main 推送只检查 Windows，文档跳过，PR 和正式发布检查 Windows 和 macOS，取消普通提交的重复打包
 - [x] Windows 远程调试脚本（[设计](docs/superpowers/specs/2026-12-18-windows-debug-design.md)）：经 SSH 构建部署独立开发版、在登录会话里启动面板、取日志和截图、回归与回退
   - [ ] 🔧 在已配对的 Windows 真机上验收测试实例，确认不影响日常面板
   - [ ] 🔧 单独验收真实显示器的自动交棒往返与故障恢复
@@ -93,7 +93,7 @@
   - [x] tag 构建两个 job 同时创建 Release 会撞 `already_exists`（v0.0.9 Mac job 因此失败，重跑后通过）：先由单独 job 建好 Release，打包 job 只上传
 - [ ] Mac 首次运行检查 `womp` 已开、当前网络的私有 Wi-Fi 地址为「固定」，不满足时提示
 - [ ] 双向睡眠唤醒：三轮 WoL、合盖 Mac 暗唤醒检测、重连前保持唤醒、安装包内睡眠助手完整性检查
-- [ ] 修复合盖 Mac 醒来时旧连接未超时、新连接短暂掉线导致 Windows 取消交棒的问题（已实现，双端真机通过，三平台 CI 仍有下方 Linux 文件回环失败）
+- [ ] 修复合盖 Mac 醒来时旧连接未超时、新连接短暂掉线导致 Windows 取消交棒的问题（已实现，双端真机通过，历史 Linux 文件回环失败单独跟踪）
 - [ ] 🔧 Windows S3 和合盖接电的 Mac 双向唤醒，核对系统日志、配对重连和睡眠设置恢复（[免切屏联调记录](docs/research/2026-12-18-sleep-wake.md)，待用户确认）
 - [x] 🔧 从 Windows 单击切回合盖睡眠的 Mac，不必开盖，外屏及键鼠恢复（2026-12-19 用户确认，[26 秒和 62 秒真睡记录](docs/research/2026-12-18-sleep-wake.md)）
 - [ ] 🔧 Wi-Fi 魔术包唤醒：睡眠超过 1 小时（验收清单第 2 项）、电池供电
@@ -103,7 +103,7 @@
 ## 显示器面板（`docs/superpowers/specs/2026-10-16-display-panel-design.md`）
 
 - [x] `display.inputs` 配置项 + `baton-display` 屏幕模式（macOS CoreGraphics、Windows EnumDisplaySettings）
-- [x] `baton-gui`：Tauri 托盘面板，显示器信息 + 输入源切换，CI Linux 排除
+- [x] `baton-gui`：Tauri 托盘面板，显示器信息 + 输入源切换
 - [x] 🔧 面板硬件验收清单第 1–3 项（Mac mini + 两台 HP D27k，2026-10-16 用户确认）
 - [x] Windows 面板与 `deskbaton-cli displays` 显示物理分辨率与系统缩放比例（原先按 DPI 换算成逻辑分辨率，且 CLI 读不到真实 DPI）
 - [ ] 🔧 面板硬件验收清单第 4 项（Windows）
@@ -133,12 +133,12 @@
 - [x] macOS 服务菜单：`Info.plist` 的 `NSServices` + `baton-macos-sys/native/send_service.m` 提供者 + FFI 回调
 - [x] 传输状态：失败留到收起，原路径都在可重试；部分送达不自动收起；剪贴板待发条数写在设备行
 - [ ] 🔧 文件快传设计验收清单第 1–6 项
-- [ ] 回环测试 `sends_a_folder_and_files_with_rename_on_conflict` 在 Linux CI 上偶发失败：接收端读到 `Connection reset by peer`，结果成了 `Canceled { by_peer: true }` 而不是 `Done`；查发送端收尾时是否在对端读完前就关了连接
+- [ ] 回环测试 `sends_a_folder_and_files_with_rename_on_conflict` 在原 Linux CI 上偶发失败：接收端读到 `Connection reset by peer`，结果成了 `Canceled { by_peer: true }` 而不是 `Done`；查发送端收尾时是否在对端读完前就关了连接
 
 ## P3 · M3 扩展（另立设计文档）
 
 - [ ] HID 唤醒配件（Wi-Fi 魔术包不可用时的备选）
-- [ ] 软件键鼠模式、不切屏模式、多机器、Linux
+- [ ] 软件键鼠模式、不切屏模式、多机器
 
 ## 待定
 

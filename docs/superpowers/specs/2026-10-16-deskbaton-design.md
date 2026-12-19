@@ -20,7 +20,7 @@
 >
 > 修订（2026-10-18）：离线的 Windows 直接切输入源、超时不切回；Windows `stay_awake` 用 PowerRequest 拦住系统睡眠。合盖 Mac 仍先唤醒再切。见 `2026-10-18-offline-switch-design.md`，冲突时以该文为准。
 >
-> 修订（2026-10-18）：用户分发改为 Mac `.dmg` + Windows NSIS 安装器，CI `pack` 出安装包，不再分发裸 exe。安装版 Mac 特权助手改 `SMAppService`。Linux 安装器留到两者定型之后。见 `2026-10-18-installer-design.md`，冲突时以该文为准。
+> 修订（2026-10-18）：用户分发改为 Mac `.dmg` + Windows NSIS 安装器，CI `pack` 出安装包，不再分发裸 exe。安装版 Mac 特权助手改 `SMAppService`。见 `2026-10-18-installer-design.md`，冲突时以该文为准。
 >
 > 修订（2026-10-18）：面板可经 GitHub Release 程序内更新，不按安装路径隐藏。`vX.Y.Z` tag 才发 Release；检查更新的 HTTPS 不等于把交棒端口暴露到公网。见 `2026-10-18-in-app-update-design.md`，冲突时以该文为准。
 >
@@ -30,7 +30,7 @@
 >
 > 修订（2026-10-19）：文件传输失败留在面板上，原路径都还在时可整次重发；剪贴板发件箱只在设备行显示条数，不展示内容。见文件快传设计第 8 节与剪贴板实时设计第 6 节。
 >
-> 修订（2026-10-19）：产品守则。用户画像为同一局域网内多台主机（Windows、macOS、Linux 任意组合）接一台或多台显示器，用于切换和控制显示器输入、在主机之间传输信息。产品取舍以此为依据：先保证安全，再尽量简化用户操作。多台显示器纳入适配范围，取代第 2 节的「单台显示器」：按整机交棒，本机接的所有显示器一起切给对端，细节另立设计文档。
+> 修订（2026-10-19）：产品守则。用户画像为同一局域网内多台主机（Windows、macOS 任意组合）接一台或多台显示器，用于切换和控制显示器输入、在主机之间传输信息。产品取舍以此为依据：先保证安全，再尽量简化用户操作。多台显示器纳入适配范围，取代第 2 节的「单台显示器」：按整机交棒，本机接的所有显示器一起切给对端，细节另立设计文档。
 
 ## 1. 目标
 
@@ -141,7 +141,6 @@ crates/
 - 纯软件模式：实现 `InputShareBackend`；
 - 新的唤醒方式：实现 `Waker` 并在 `WakeMethod` 加一个枚举值；
 - 新的互联能力：分配一个 `ChannelId`，实现 `HandoffParticipant`（交棒时触发）或直接收发该通道的帧（随时触发）；
-- Linux：给 `DisplayControl` / `PowerControl` 加 `linux` 模块。
 
 ### 5.2 DisplayControl
 
@@ -400,7 +399,7 @@ wol_mac = "aa:bb:cc:dd:ee:ff"
 - **baton-net**：分帧编解码单测；`mux` 调度单测（大数据传输期间控制帧的等待不超过一个块）；两个 agent 在本机回环地址上跑通配对、心跳、交棒消息和一次剪贴板 transfer。
 - **baton-clipboard**：用假的 `ClipboardAccess` 测防回传、超限跳过、敏感内容跳过。
 - **本地开发**：日常迭代跑受影响的测试。Mac 可用 `scripts/windows-dev.sh verify` 交叉编译、部署到已登录的 Windows 开发槽并做隔离回环，无需推送。真实切屏单独验收。提交用 `scripts/ship.sh` 执行本机检查并推送，不触发手动打包。
-- **CI**：普通 `main` 代码推送只在 Windows 上跑 fmt、clippy 和测试。PR 和发布 tag 跑 Windows、macOS、Linux（Linux 排除 `baton-gui`）。仅改根目录 Markdown 或 docs 下文档的推送和 PR 跳过。手动 CI 可选 Windows 或全平台。开发分支和 PR 只保留最新同类任务。
+- **CI**：普通 `main` 代码推送只在 Windows 上跑 fmt、clippy 和测试。PR 和发布 tag 检查 Windows 和 macOS 的完整工作区。仅改根目录 Markdown 或 docs 下文档的推送和 PR 跳过。手动 CI 可选仅 Windows 或双平台。开发分支和 PR 只保留最新同类任务。
 - **按需验证**：`scripts/verify-ci.sh` 将工作区快照推到专用 agent 分支，显式选择 Windows 检查（默认）、全平台检查（`--full`）或仅安装包（`--pack [windows|macos|all]`），Windows 验证包跑安装冒烟。相同分支、相同构建输入与验证范围复用正在运行的任务或产物仍有效的成功结果。失败、取消、产物失效或显式 `--force` 时重跑。正式发布独立验证 tag 所指提交。
 - **发布**：Pack 只接受手动构建和版本 tag。只有推送版本 tag 才能创建 Release，先复用 CI 工作流做完整检查，成功后再创建 Release 并对两端更新包签名。手动出包不发版。
 - **硬件验收清单**（手动）：
@@ -419,7 +418,7 @@ wol_mac = "aa:bb:cc:dd:ee:ff"
 | M0 原型 | ① Mac 端 DDC 读写；② Windows 端 DDC 读写；③ 实测 P275MV 的输入源编码和 KVM 跟随；④ Mac `stay_awake` 两种机制；⑤ 实测不需要配件的唤醒路径（已确认 Wi-Fi 魔术包可行） | `deskbaton-cli` 在两端完成切换；验收清单第 1 项通过；明确合盖睡眠 Mac 的可行唤醒方式 |
 | M1 命令行交棒 | 无界面 agent，写死对端地址，用预共享令牌代替配对；多通道帧格式与 `mux`；`peer_offline` 保持唤醒策略 | 热键完成双向交棒；验收清单第 1、3、4 项通过 |
 | M2 可用版本 | 剪贴板实时同步；agent 并入面板进程；mDNS 发现、面板配对、设备档案；开机自启、通知；Mac 经 Wi-Fi 魔术包被唤醒后接棒；Mac / Windows 安装器 | 验收清单第 1–5 项、配对 / 剪贴板实时 / 安装器设计验收清单通过；能用安装包装上，登录后面板自起 |
-| M3 扩展 | HID 唤醒配件（魔术包不可用时的备选）、文件快传、软件键鼠模式、不切屏模式、多机器、Linux | 另立设计文档 |
+| M3 扩展 | HID 唤醒配件（魔术包不可用时的备选）、文件快传、软件键鼠模式、不切屏模式、多机器 | 另立设计文档 |
 
 ## 11. 风险
 

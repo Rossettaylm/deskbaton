@@ -6,7 +6,7 @@ DeskBaton（交棒）：局域网内多台电脑共用一台或多台显示器�
 
 ## 产品守则
 
-- 用户画像：同一局域网内有多台主机（Windows、macOS、Linux 任意组合），接一台或多台显示器。
+- 用户画像：同一局域网内有多台主机（Windows、macOS 任意组合），接一台或多台显示器。
 - 产品用途：在局域网内切换和控制显示器输入，并在多台主机之间传输信息。
 - 所有产品取舍都以这个画像为依据：先保证安全，再尽量简化用户的操作。
 
@@ -56,7 +56,7 @@ DeskBaton（交棒）：局域网内多台电脑共用一台或多台显示器�
 
 - 本地先跑受影响的测试。Mac 上执行 `scripts/check-windows.sh` 可检查 Windows 目标（需 LLVM、cargo-xwin 和 MSVC Rust 目标）。
 - Windows 运行时联调优先用 `scripts/windows-dev.sh status` 和 `scripts/windows-dev.sh verify`，免切屏部署并回归。仅用户明确要求真实切屏时才做硬件往返。
-- 需要云端验证才运行 `scripts/verify-ci.sh`（默认 Windows）或 `scripts/verify-ci.sh --full`（三平台）。安装器改动单独用 `scripts/verify-ci.sh --pack windows`、`--pack macos` 或 `--pack all`。Windows 验证包会执行安装冒烟。相同代码和范围会复用有效结果，必要时在末尾加 `--force`。
+- 需要云端验证才运行 `scripts/verify-ci.sh`（默认 Windows）或 `scripts/verify-ci.sh --full`（Windows 和 macOS）。安装器改动单独用 `scripts/verify-ci.sh --pack windows`、`--pack macos` 或 `--pack all`。Windows 验证包会执行安装冒烟。相同代码和范围会复用有效结果，必要时在末尾加 `--force`。
 
 用户说提交时，agent 只写 Conventional Commits 信息（前缀 + 中文，如 `feat: 实现 Windows DDC 读写`），然后跑 `scripts/ship.sh`。不要自己 `git add` / `git commit` / `git push` / `gh workflow run`。
 
@@ -69,9 +69,9 @@ EOF
 )"
 ```
 
-脚本检查空白、执行 `cargo fmt --all`、`clippy -D warnings`（Mac 上再跑 `check-windows.sh`，缺工具只警告）、`cargo test --workspace`，暂存全部改动并提交，`git push -u origin HEAD`。仅改根目录 Markdown 和 `docs/` 时跳过 Rust 检查。main 代码推送自动跑 Windows CI，PR 自动跑三平台，纯文档推送和 PR 不触发。普通提交不打包、不打 tag。
+脚本检查空白、执行 `cargo fmt --all`、`clippy -D warnings`（Mac 上再跑 `check-windows.sh`，缺工具只警告）、`cargo test --workspace`，暂存全部改动并提交，`git push -u origin HEAD`。仅改根目录 Markdown 和 `docs/` 时跳过 Rust 检查。main 代码推送自动跑 Windows CI，PR 自动跑 Windows 和 macOS，纯文档推送和 PR 不触发。普通提交不打包、不打 tag。
 
-这次提交改了 workspace `version` 时，`ship.sh` 成功推上 `main` 之后必须再打 annotated tag 并推送，才会编 GitHub Release（安装包 + `latest.json`，供程序内更新）。tag 先跑三平台检查，通过后创建 Release 并打包。手动打包的 artifact 保留 7 天。tag 名是 `v` 加 workspace 版本，必须与 `Cargo.toml` 里的 `version` 一致，例如版本 `0.1.1` 则：
+这次提交改了 workspace `version` 时，`ship.sh` 成功推上 `main` 之后必须再打 annotated tag 并推送，才会编 GitHub Release（安装包 + `latest.json`，供程序内更新）。tag 先跑 Windows 和 macOS 检查，通过后创建 Release 并打包。手动打包的 artifact 保留 7 天。tag 名是 `v` 加 workspace 版本，必须与 `Cargo.toml` 里的 `version` 一致，例如版本 `0.1.1` 则：
 
 ```bash
 git tag -a v0.1.1 -m "DeskBaton v0.1.1"

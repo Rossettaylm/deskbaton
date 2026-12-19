@@ -29,7 +29,7 @@
 **不做**
 
 - 无界面 `deskbaton`（没有这块面板）
-- Linux 安装器（仍按安装器设计，等 Mac 与 Windows 定型）
+- Linux 安装器
 - 静默升级、强制升级、跨大版本迁移向导
 - Apple 公证 / Authenticode（仍按安装器设计，有证书另做）
 - 每次 `main` 推送发 Release
@@ -107,7 +107,7 @@
 | 触发 | 做什么 |
 |---|---|
 | `workflow_dispatch` | 按所选平台上传 7 天 artifact，不发 GitHub Release |
-| 推送 tag `vX.Y.Z`（`v` + 三段数字） | 先通过同一提交的三平台检查，tag 去掉 `v` 后必须等于 workspace `version`；单独 job 先创建已发布的 Release（已存在则复用）；打包 job 传入 `releaseId`，只签名并上传。同一 Release 挂 `.dmg`、NSIS、`latest.json`，不当草稿 |
+| 推送 tag `vX.Y.Z`（`v` + 三段数字） | 先通过同一提交的双平台检查，tag 去掉 `v` 后必须等于 workspace `version`；单独 job 先创建已发布的 Release（已存在则复用）；打包 job 传入 `releaseId`，只签名并上传。同一 Release 挂 `.dmg`、NSIS、`latest.json`，不当草稿 |
 
 安装包文件名带 workspace 版本，不再写死 `0.0.1`。Windows 更新清单优先 NSIS。Linux 仍不打包。
 
@@ -151,7 +151,7 @@ Cargo.toml                          tauri-plugin-updater（MIT / Apache-2.0，�
 
 **CI**
 
-- `check` 命令不变；Linux 继续排除 `baton-gui`
+- Windows 和 macOS 的 `check` 均覆盖完整工作区
 - tag 发 Release 的完整链路在 GitHub 上跑，不在 `cargo test` 里打安装包
 
 **手动验收**

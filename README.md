@@ -37,14 +37,14 @@ cargo run -p baton-cli -- --help
 
 ### 验证与发布
 
-日常开发只跑本地测试和需要的真机回归。提交用 `scripts/ship.sh "fix: 中文标题"`，脚本会检查、提交并推送当前工作区。普通 main 推送只跑 Windows CI，PR 跑三平台；仅改根目录 Markdown 和 `docs/` 时跳过。推送匹配工作区版本的 `vX.Y.Z` tag 才会在三平台检查通过后创建 Release、签名并发布。
+日常开发只跑本地测试和需要的真机回归。提交用 `scripts/ship.sh "fix: 中文标题"`，脚本会检查、提交并推送当前工作区。普通 main 推送只跑 Windows CI，PR 跑双平台；仅改根目录 Markdown 和 `docs/` 时跳过。推送匹配工作区版本的 `vX.Y.Z` tag 才会在双平台检查通过后创建 Release、签名并发布。
 
 以下命令按需使用。每次只选一项，会把工作区（含未提交改动）同步到远端 `agent/verify-<分支>`。
 
 | 命令 | 云端执行内容 |
 | --- | --- |
 | `scripts/verify-ci.sh` | Windows 原生检查、测试和开发版 exe |
-| `scripts/verify-ci.sh --full` | Windows、macOS、Linux 检查和测试，附 Windows 开发版 exe |
+| `scripts/verify-ci.sh --full` | Windows、macOS 检查和测试，附 Windows 开发版 exe |
 | `scripts/verify-ci.sh --pack windows` | Windows 安装包及安装冒烟 |
 | `scripts/verify-ci.sh --pack macos` | Mac DMG、签名和睡眠助手检查 |
 | `scripts/verify-ci.sh --pack` | 分别执行上面两项打包验证，等同于 `--pack all` |

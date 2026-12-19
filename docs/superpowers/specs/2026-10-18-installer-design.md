@@ -12,7 +12,7 @@
 
 ## 1. 目标
 
-Mac 和 Windows 用各自的安装包装上 DeskBaton。CI 构建并上传这两个安装包。Linux 安装器和 Linux 面板等 Mac + Windows 定型后再做。
+Mac 和 Windows 用各自的安装包装上 DeskBaton。CI 构建并上传这两个安装包。
 
 ## 2. 范围
 
@@ -22,7 +22,7 @@ Mac 和 Windows 用各自的安装包装上 DeskBaton。CI 构建并上传这两
 - Windows：NSIS 当前用户安装器
 - 安装或首次启动预置登录自启
 - Mac 安装版用 `SMAppService` 登记特权助手，替换手跑 `deskbaton-cli sleep-helper install`
-- CI：日常只检查 Windows，PR 和正式发版做三平台检查，安装包按需构建
+- CI：日常只检查 Windows，PR 和正式发版做双平台检查，安装包按需构建
 - 删掉 `windows-build.yml` 的裸 exe 产物
 
 **不做**
@@ -102,7 +102,7 @@ macOS 没有卸载程序。用户把 `DeskBaton.app` 丢进废纸篓。丢进废
 
 ## 6. CI
 
-`ci.yml` 的 `check` 按主设计第 9 节选择平台。正式发版从 Pack 调用同一提交的三平台检查。
+`ci.yml` 的 `check` 按主设计第 9 节选择平台。正式发版从 Pack 调用同一提交的双平台检查。
 
 新建 `.github/workflows/pack.yml`：
 
@@ -146,7 +146,7 @@ crates/baton-macos-sys/native             SMAppService 登记 / 查询 / 注销
 
 不把安装、登录项、特权助手做成 `baton-core` 端口。不改 `PROTOCOL_VERSION`。不为安装器改交棒流程。
 
-`baton-sleep-helper` 作为 Tauri `externalBin` 打进 `.app`。crate 在非 macOS 上是空库（不链 pmset），这样 Linux `cargo test --workspace --exclude baton-gui` 不必为助手装系统依赖。
+`baton-sleep-helper` 作为 Tauri `externalBin` 打进 `.app`。在 Windows 上该 crate 为空库，工作区测试无需安装 macOS 系统依赖。
 
 ## 9. 测试与验收
 
@@ -154,7 +154,7 @@ crates/baton-macos-sys/native             SMAppService 登记 / 查询 / 注销
 
 - 助手：只放行第 4.2 节两条命令；其它 argv（缺参、多参、改开关、加别的子命令）拒绝。
 - 开机自启策略：安装版首次启动在登录项已存在时把 `autostart_seeded` 置真且不重复「失败重试」以外的副作用；`autostart_seeded` 为真且系统已关时不得再开（沿用面板设置设计第 7 节）。
-- 配置：`baton-gui` 单测读 `tauri.conf.json`，断言 `productName` 为 `DeskBaton`、`bundle.active` 为真、`targets` 含 `dmg` 与 `nsis`、`nsis.installMode` 为 `currentUser`、`bundle.macOS.signingIdentity` 为 `-`。CI `check` 在 macOS / Windows 上跑（Linux 排除 `baton-gui`）。
+- 配置：`baton-gui` 单测读 `tauri.conf.json`，断言 `productName` 为 `DeskBaton`、`bundle.active` 为真、`targets` 含 `dmg` 与 `nsis`、`nsis.installMode` 为 `currentUser`、`bundle.macOS.signingIdentity` 为 `-`。CI `check` 在 macOS / Windows 上跑。
 
 **CI**
 
@@ -180,7 +180,6 @@ crates/baton-macos-sys/native             SMAppService 登记 / 查询 / 注销
 | `.app` 丢进废纸篓后助手或 `SleepDisabled` 残留 | 第 5 节：系统设置关掉后台项目；`restore_sleep` / 手动 `pmset` |
 | 开发版 LaunchAgent 与安装版 SMAppService 并存 | 按是否在 `.app` 内分流；已开则刷新为当前路径 |
 | `pack` 在 PR 上太慢 | PR 不跑 `pack` |
-| Linux 以后要安装器 | 本文不做；Mac + Windows 定型后另立设计 |
 
 ## 11. 对既有设计的修订
 
