@@ -25,7 +25,10 @@
  * @typedef {{ id: number, peer: string, fingerprint: string, platform: Platform | null, ip: string | null,
  *             awaiting_me: boolean }} PairingSession
  * @typedef {{ name: string, fingerprint: string | null, address: string }} Candidate
- * @typedef {{ me: string, fingerprint: string, paired: { peer: PairedPeer, online: boolean, holding: boolean }[],
+ * @typedef {{ ac: boolean | null, battery: number | null, charging: boolean | null, locked: boolean | null }} DeviceStatus
+ * @typedef {{ peer: PairedPeer, online: boolean, holding: boolean, share_status: boolean, status: DeviceStatus | null,
+ *             status_age_secs: number | null, last_seen_secs: number | null }} PairedStatus
+ * @typedef {{ me: string, fingerprint: string, paired: PairedStatus[],
  *             sessions: PairingSession[], candidates: Candidate[] }} Devices
  * @typedef {{ files: number, dirs: number, total_bytes: number, names: string[] }} OfferSummary
  * @typedef {{ id: number, peer: string, direction: "send" | "receive",
@@ -54,6 +57,18 @@ const PORT_PATHS = {
   hdmi: '<path d="M2 2h26v6l-3 4H5l-3-4z"/>',
   usb_c: '<rect x="4" y="2.5" width="22" height="9" rx="4.5"/>',
   other: '<rect x="3" y="2.5" width="24" height="9" rx="1.5"/>',
+};
+
+const STATUS_ICONS = {
+  Lock: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+  LockOpen: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>',
+  Plug: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M15 8V2"/><path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z"/><path d="M9 8V2"/></svg>',
+  Unplug: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 5 3-3"/><path d="m2 22 3-3"/><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"/></svg>',
+  Battery: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M 22 14 L 22 10"/><rect x="2" y="6" width="16" height="12" rx="2"/></svg>',
+  BatteryLow: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 14v-4"/><path d="M6 14v-4"/><rect x="2" y="6" width="16" height="12" rx="2"/></svg>',
+  BatteryMedium: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14v-4"/><path d="M22 14v-4"/><path d="M6 14v-4"/><rect x="2" y="6" width="16" height="12" rx="2"/></svg>',
+  BatteryFull: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 10v4"/><path d="M14 10v4"/><path d="M22 14v-4"/><path d="M6 10v4"/><rect x="2" y="6" width="16" height="12" rx="2"/></svg>',
+  BatteryCharging: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 7-3 5h4l-3 5"/><path d="M14.856 6H16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.935"/><path d="M22 14v-4"/><path d="M5.14 18H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2.936"/></svg>',
 };
 
 const LAPTOP_ICON = '<svg aria-hidden="true" class="lucide lucide-laptop" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16" /> </svg>';
@@ -340,6 +355,7 @@ async function relearnInput() {
   refresh();
 }
 
+/** @param {boolean} open */
 function settings(open, manage = false) {
   if (recordingHotkey) cancelHotkeyRecord();
   closeMenu();
@@ -355,8 +371,9 @@ function settings(open, manage = false) {
 function render() {
   const d = selected();
   renderHead(d);
-  renderPorts(d);
   renderHandoff();
+  renderPeerStatus();
+  renderPorts(d);
   renderLevels(d);
   renderTransfers();
   renderDevices();
@@ -702,15 +719,46 @@ async function refreshWakeAdvice() {
   render();
 }
 
-async function refreshDevices() {
+let deviceRequest = 0;
+let statusRequest = 0;
+
+async function refreshPeerStatus() {
+  const previous = state.devices;
+  if (!previous) return;
+  const request = ++statusRequest;
   try {
-    state.devices = await invoke("list_devices");
+    /** @type {Devices} */
+    const next = await invoke("list_devices");
+    if (request !== statusRequest || state.devices !== previous) return;
+    if (previous.paired.length !== next.paired.length || next.paired.some((row, i) =>
+      row.peer.fingerprint !== previous.paired[i].peer.fingerprint ||
+      row.peer.name !== previous.paired[i].peer.name || row.online !== previous.paired[i].online)) {
+      scheduleDevices();
+      return;
+    }
+    previous.paired = next.paired;
+  } catch {
+    if (request !== statusRequest || state.devices !== previous) return;
+    for (const row of previous.paired) row.status = null;
+  }
+  renderPeerStatus();
+  fit();
+}
+
+async function refreshDevices() {
+  const request = ++deviceRequest;
+  try {
+    /** @type {Devices} */
+    const next = await invoke("list_devices");
+    if (request !== deviceRequest) return;
+    state.devices = next;
     state.clipboardPending = await invoke("clipboard_pending").catch(() => []);
     state.devicesError = null;
     for (const c of state.devices.candidates) {
       if (state.devices.sessions.some((s) => s.peer === c.name)) state.pairing.delete(c.address);
     }
   } catch (e) {
+    if (request !== deviceRequest) return;
     state.devices = null;
     state.devicesError = String(e);
   }
@@ -1131,6 +1179,152 @@ function samePending(a, b) {
   return a.length === b.length && a.every((row, i) => row.key === b[i].key && row.count === b[i].count);
 }
 
+/** @param {number} age */
+function relativeAge(age) {
+  if (age < 10) return "刚刚";
+  if (age < 60) return age + " 秒前";
+  if (age < 3600) return Math.floor(age / 60) + " 分钟前";
+  if (age < 86400) return Math.floor(age / 3600) + " 小时前";
+  return Math.floor(age / 86400) + " 天前";
+}
+
+/** @param {number | null} percent */
+function batteryIcon(percent) {
+  if (percent == null || percent < 10) return STATUS_ICONS.Battery;
+  if (percent < 35) return STATUS_ICONS.BatteryLow;
+  if (percent < 75) return STATUS_ICONS.BatteryMedium;
+  return STATUS_ICONS.BatteryFull;
+}
+
+/** @param {PairedStatus} row */
+function peerReadings(row) {
+  const { online, status: s, last_seen_secs: seen, status_age_secs: age } = row;
+  /** @type {string[][]} */
+  const fields = [["电脑", row.peer.name]];
+  /** @type {string[][]} */
+  const parts = [];
+  if (!online) {
+    fields.push(["连接", "已断开"]);
+    if (seen != null) parts.push(["", "上次在线 · " + relativeAge(seen)]);
+  } else if (!s) {
+    if (age != null) parts.push(["", "状态暂未更新"]);
+  } else {
+    if (s.locked != null) {
+      const lock = s.locked ? "已锁屏" : "已解锁";
+      fields.push(["会话", lock]);
+      parts.push([s.locked ? STATUS_ICONS.Lock : STATUS_ICONS.LockOpen, lock]);
+    }
+    if (s.ac != null) fields.push(["供电", s.ac ? "已接电" : "使用电池"]);
+    if (s.charging) parts.push([STATUS_ICONS.BatteryCharging, "充电中"]);
+    else if (s.ac != null) parts.push([s.ac ? STATUS_ICONS.Plug : STATUS_ICONS.Unplug, s.ac ? "已接电" : "使用电池"]);
+    if (s.battery != null) {
+      fields.push(["电池", s.battery + "%" + (s.charging ? " · 充电中" : "")]);
+      parts.push([batteryIcon(s.battery), s.battery + "%"]);
+    }
+    if (!parts.length) parts.push(["", "暂时读不到状态"]);
+  }
+  if (age != null) fields.push(["最近更新", relativeAge(age)]);
+  return { brief: parts.map(([, text]) => text).join(" · "), fields, parts };
+}
+
+/** @param {Platform | null} platform */
+function computerIcon(platform) {
+  return platform === "macos" ? LAPTOP_ICON : MONITOR_ICON;
+}
+
+/** @param {PairedStatus | undefined} row */
+function renderDestination(row) {
+  const d = selected();
+  const computers = d?.computers;
+  const local = computers?.find(c => c.local);
+  const target = computers?.find(c => !c.local);
+  const pair = computers?.length === 2 && local && target && row?.peer.name === target.name;
+  const readings = row && peerReadings(row);
+  const card = $("destination");
+  const box = /** @type {HTMLDetailsElement} */ ($("peer-status"));
+  const button = /** @type {HTMLButtonElement} */ ($("switch-peer"));
+  const busy = handoffBusy();
+  $("computers-card").classList.toggle("duo", !!pair);
+  card.hidden = !pair && !readings?.brief;
+  button.hidden = !pair;
+  if (box.dataset.peer !== row?.peer.fingerprint || busy || card.hidden) box.open = false;
+  box.dataset.peer = row?.peer.fingerprint ?? "";
+  if (!row || !readings || card.hidden) return;
+
+  const { name, platform } = row.peer;
+  const system = platform ? PLATFORM_NAMES[platform] ?? "其它系统" : "电脑";
+  const port = pair ? target.port : null;
+  const fields = readings.fields;
+  fields.splice(1, 0, ["系统", system]);
+  if (port) fields.push(["接口", port]);
+  $("peer-fields").replaceChildren(...fields.flatMap(([key, value]) =>
+    [h("dt", {}, key), h("dd", {}, value)]));
+  $("peer-icon").innerHTML = computerIcon(platform);
+  $("peer-name").textContent = name;
+  $("peer-name").title = name;
+  $("peer-online").textContent = row.online ? "在线" : "离线";
+  $("peer-online").classList.toggle("online", row.online);
+  const brief = $("peer-brief");
+  if (!readings.parts.length) readings.parts.push(["", [system, port].filter(Boolean).join(" · ")]);
+  brief.replaceChildren(...readings.parts.map(([icon, text]) => {
+    const part = h("span", {}, text);
+    if (icon) part.insertAdjacentHTML("afterbegin", icon);
+    return part;
+  }));
+  if (!pair) return;
+
+  const active = !busy && target.active && (row.online || d?.current_input != null);
+  const here = local.active && !busy;
+  $("local-line").classList.toggle("current", here);
+  $("local-icon").innerHTML = computerIcon(local.platform);
+  $("local-name").textContent = (here ? "当前 · " : "本机 · ") + local.name;
+  $("local-name").title = local.name;
+  $("local-system").textContent = local.platform ? PLATFORM_NAMES[local.platform] ?? "" : "";
+  const label = busy ? $("handoff-status").textContent || "正在切换…" :
+    active ? "当前画面" : "切换到 " + name;
+  $("switch-label").textContent = label;
+  button.title = label;
+  button.disabled = busy || active || state.pending != null;
+  button.classList.toggle("busy", busy);
+  button.onclick = () => switchToPeer(name);
+}
+
+function renderPeerStatus() {
+  const peers = state.devices?.paired ?? [];
+  renderDestination(peers.length === 1 ? peers[0] : undefined);
+  for (const item of peers) {
+    const group = document.getElementById("device-" + item.peer.fingerprint);
+    if (!group) continue;
+    const line = group.querySelector(".peer-readings");
+    const input = group.querySelector("input");
+    if (line) line.textContent = peerReadings(item).brief;
+    if (input && !input.disabled) input.checked = item.share_status;
+  }
+}
+
+/** @param {PairedStatus} row */
+function shareStatusSwitch({peer, share_status}) {
+  const input = /** @type {HTMLInputElement} */ (h("input", {
+    type: "checkbox", role: "switch", checked: share_status,
+    "aria-label": "向 " + peer.name + " 共享本机状态",
+  }));
+  input.onchange = async () => {
+    input.disabled = true;
+    try {
+      await invoke("set_share_status", { fingerprint: peer.fingerprint, enabled: input.checked });
+    } catch (e) {
+      input.checked = !input.checked;
+      state.notice = { tone: "err", text: String(e) };
+      renderFoot(selected());
+    } finally {
+      input.disabled = false;
+      refreshPeerStatus();
+    }
+  };
+  return h("label", { class: "pref share-status" },
+    h("span", {}, "共享本机状态", h("small", {}, "供电、电量和锁屏状态")), input);
+}
+
 function renderDevices() {
   const box = $("pairing");
   const list = $("device-list");
@@ -1162,11 +1356,13 @@ function renderDevices() {
       ),
     );
   }
-  for (const { peer, online } of devices.paired) {
+  for (const row of devices.paired) {
+    const { peer, online } = row;
     const sub = [peer.last_ip, peer.wol_mac].filter(Boolean).join(" · ") || "尚未记下地址";
     const pending = clipCount(peer);
     const removing = state.removing === peer.fingerprint;
-    list.append(
+    const group = h("div", { class: "paired-device", id: "device-" + peer.fingerprint });
+    group.append(
       h(
         "div",
         {
@@ -1181,7 +1377,10 @@ function renderDevices() {
           removing ? "确认移除" : "移除",
         ),
       ),
+      h("div", { class: "peer-readings" }, peerReadings(row).brief),
+      shareStatusSwitch(row),
     );
+    list.append(group);
   }
   for (const c of devices.candidates) {
     if (devices.sessions.some((s) => s.peer === c.name)) continue;
@@ -1231,7 +1430,7 @@ function renderPorts(d) {
     return;
   }
   if (computers) {
-    renderComputers(ports, computers);
+    if ($("switch-peer").hidden) renderComputers(ports, computers);
     return;
   }
   const leftTo = state.leftTo.get(d.id);
@@ -1325,7 +1524,8 @@ function renderLevels(d) {
 function levelRow(id, card, control, label, unsupported) {
   const slider = card[control];
   const name = slider?.source === "DDC" ? "DDC 亮度" : slider?.source ?? label;
-  const caption = h("span", { class: "name" }, name);
+  const software = name === "软件调光";
+  const caption = h("span", { class: software ? "name software" : "name", title: name }, software ? name : label);
   caption.insertAdjacentHTML("afterbegin", `<svg aria-hidden="true" viewBox="0 0 24 24">${LEVEL_ICONS[control]}</svg>`);
   if (!slider) {
     return h("div", { class: "level" }, caption, h("span", { class: "none" }, unsupported));
@@ -1354,6 +1554,7 @@ function levelRow(id, card, control, label, unsupported) {
     if (sending) return;
     sending = true;
     while (queued != null && state.levels.card === card) {
+      /** @type {number} */
       const percent = queued;
       queued = null;
       sentAt = Date.now();
@@ -1498,6 +1699,7 @@ function closeMenu() {
 let fitFrame = 0;
 $("panel").addEventListener("mouseleave", requestFit);
 
+/** @param {Platform} p */
 function applyPlatform(p) {
   document.documentElement.classList.add(`platform-${p}`);
 }
@@ -1537,6 +1739,7 @@ $("gear").addEventListener("click", () => { settings(true); $("back").focus(); }
 $("back").addEventListener("click", () => { settings(false); $("gear").focus(); });
 $("connect").addEventListener("click", () => settings(true, true));
 $("manage").addEventListener("toggle", fit);
+$("peer-status").addEventListener("toggle", fit);
 $("wake-check").addEventListener("toggle", fit);
 $("quit").addEventListener("click", () => invoke("quit"));
 
@@ -1653,6 +1856,13 @@ function scheduleDisplays() {
     else refresh();
   }, 600);
 }
+
+tauri.event.listen("peer-status-changed", refreshPeerStatus);
+setInterval(() => {
+  if (document.hasFocus() && state.devices?.paired.some(p => p.status_age_secs != null || p.last_seen_secs != null)) {
+    refreshPeerStatus();
+  }
+}, 2000);
 
 tauri.event.listen("devices-changed", () => {
   if (state.pick && document.hasFocus()) refreshPick();

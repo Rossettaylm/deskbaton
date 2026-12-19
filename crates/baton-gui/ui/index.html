@@ -62,9 +62,31 @@
           <div class="menu" id="menu" role="menu" hidden></div>
         </header>
 
-        <section class="card computers-card">
+        <section class="card computers-card" id="computers-card">
           <h3><span id="ports-title">输入源</span><small id="ports-sub"></small></h3>
           <div class="ports" id="ports"></div>
+          <div id="local-line">
+            <span id="local-icon"></span>
+            <span id="local-name"></span>
+            <span id="local-system"></span>
+          </div>
+          <div id="destination" hidden>
+            <details id="peer-status">
+              <summary>
+                <span id="peer-icon"></span>
+                <span class="peer-copy">
+                  <span class="peer-heading"><b id="peer-name"></b><span id="peer-online"></span></span>
+                  <span id="peer-brief"></span>
+                </span>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+              </summary>
+              <dl id="peer-fields"></dl>
+            </details>
+            <button id="switch-peer" type="button" hidden>
+              <span id="switch-label"></span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            </button>
+          </div>
           <div id="handoff-status" role="status" hidden></div>
           <button class="btn" id="connect" hidden>连接电脑</button>
           <div id="wake-setup" class="wake-advice" hidden></div>

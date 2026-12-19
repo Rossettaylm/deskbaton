@@ -23,6 +23,8 @@ pub struct PairedPeer {
     /// 配对时间，Unix 秒。
     #[serde(default)]
     pub paired_at: u64,
+    #[serde(skip)]
+    pub share_status: bool,
     #[serde(default)]
     pub platform: Option<Platform>,
     #[serde(default)]
@@ -45,6 +47,7 @@ impl PairedPeer {
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
+            share_status: false,
             platform: None,
             input_code: None,
             wol_mac: None,
@@ -80,6 +83,13 @@ struct File {
     peers: Vec<PairedPeer>,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusSharing {
+    #[serde(default)]
+    grants: std::collections::BTreeMap<String, u64>,
+}
+
 /// 进程内共享一个实例；所有修改经同一把锁，并立即写回文件。
 pub struct PeerStore {
     path: Option<PathBuf>,
@@ -89,7 +99,7 @@ pub struct PeerStore {
 impl PeerStore {
     /// 文件不存在时为空档案。
     pub fn open(path: &Path) -> Result<Self> {
-        let peers = match fs::read_to_string(path) {
+        let mut peers = match fs::read_to_string(path) {
             Ok(text) => {
                 toml::from_str::<File>(&text)
                     .map_err(|e| Error::Config(format!("设备档案 {} 有误：{e}", path.display())))?
@@ -98,6 +108,14 @@ impl PeerStore {
             Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(io_error(path, e)),
         };
+        // 旧版严格解析 peers.toml，授权另存，回滚仍能读原配对。
+        let grants = fs::read_to_string(path.with_file_name("status-sharing.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<StatusSharing>(&text).ok())
+            .unwrap_or_default();
+        for peer in &mut peers {
+            peer.share_status = grants.grants.get(&peer.fingerprint) == Some(&peer.paired_at);
+        }
         Ok(Self {
             path: Some(path.to_owned()),
             peers: Mutex::new(peers),
@@ -122,11 +140,20 @@ impl PeerStore {
 
     /// 写入一台设备：同指纹或同名称的旧条目被替换（对端重装后重新配对）。
     pub fn upsert(&self, peer: PairedPeer) -> Result<()> {
-        let mut peers = self.lock();
+        let mut current = self.lock();
+        let mut peers = current.clone();
+        let replaced = peers
+            .iter()
+            .any(|p| p.share_status && (p.fingerprint == peer.fingerprint || p.name == peer.name));
         peers.retain(|p| p.fingerprint != peer.fingerprint && p.name != peer.name);
+        if replaced {
+            self.save_sharing(&peers)?;
+        }
         peers.push(peer);
         peers.sort_by(|a, b| a.name.cmp(&b.name));
-        self.save(&peers)
+        self.save(&peers)?;
+        *current = peers;
+        Ok(())
     }
 
     /// 握手成功后刷新；`wol_mac` 为空时保留旧值。设备不在档案里时什么也不做。
@@ -175,13 +202,33 @@ impl PeerStore {
         self.save(&peers)
     }
 
+    pub(super) fn set_share_status(&self, fingerprint: &Fingerprint, enabled: bool) -> Result<()> {
+        let mut peers = self.lock();
+        let mut updated = peers.clone();
+        let peer = updated
+            .iter_mut()
+            .find(|p| p.matches(fingerprint))
+            .ok_or_else(|| Error::Config("设备未配对".into()))?;
+        if peer.share_status != enabled {
+            peer.share_status = enabled;
+            self.save_sharing(&updated)?;
+            *peers = updated;
+        }
+        Ok(())
+    }
+
     pub fn remove(&self, fingerprint: &Fingerprint) -> Result<Option<PairedPeer>> {
         let mut peers = self.lock();
         let Some(index) = peers.iter().position(|p| p.matches(fingerprint)) else {
             return Ok(None);
         };
-        let removed = peers.remove(index);
-        self.save(&peers)?;
+        let mut updated = peers.clone();
+        let removed = updated.remove(index);
+        if removed.share_status {
+            self.save_sharing(&updated)?;
+        }
+        self.save(&updated)?;
+        *peers = updated;
         Ok(Some(removed))
     }
 
@@ -189,7 +236,20 @@ impl PeerStore {
         self.peers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 先写临时文件再重命名，崩溃时不会留下写了一半的档案。
+    fn save_sharing(&self, peers: &[PairedPeer]) -> Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let grants = peers
+            .iter()
+            .filter(|p| p.share_status)
+            .map(|p| (p.fingerprint.clone(), p.paired_at))
+            .collect();
+        let text = toml::to_string(&StatusSharing { grants })
+            .map_err(|e| Error::Config(format!("无法序列化共享授权：{e}")))?;
+        save_atomic(&path.with_file_name("status-sharing.toml"), &text)
+    }
+
     fn save(&self, peers: &[PairedPeer]) -> Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -198,16 +258,20 @@ impl PeerStore {
             peers: peers.to_vec(),
         })
         .map_err(|e| Error::Config(format!("无法序列化设备档案：{e}")))?;
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
-        }
-        let tmp = path.with_extension("toml.tmp");
-        let mut file = fs::File::create(&tmp).map_err(|e| io_error(&tmp, e))?;
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|e| io_error(&tmp, e))?;
-        fs::rename(&tmp, path).map_err(|e| io_error(path, e))
+        save_atomic(path, &text)
     }
+}
+
+fn save_atomic(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    let mut file = fs::File::create(&tmp).map_err(|e| io_error(&tmp, e))?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| io_error(&tmp, e))?;
+    fs::rename(&tmp, path).map_err(|e| io_error(path, e))
 }
 
 fn io_error(path: &Path, e: std::io::Error) -> Error {
@@ -248,6 +312,37 @@ mod tests {
         assert_eq!(peer.last_ip, Some("192.168.1.20".parse().unwrap()));
         assert_eq!(peer.port, Some(47800));
         assert_eq!(peer.info(), info("win"));
+    }
+
+    #[test]
+    fn sharing_survives_restart_but_not_repair_or_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        store.upsert(PairedPeer::new("win", &A)).unwrap();
+        let original = fs::read(&path).unwrap();
+        store.set_share_status(&A, true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let store = PeerStore::open(&path).unwrap();
+        assert!(store.find(&A).unwrap().share_status);
+        store.remove(&A).unwrap();
+        store.upsert(PairedPeer::new("win", &A)).unwrap();
+        assert!(
+            !PeerStore::open(&path)
+                .unwrap()
+                .find(&A)
+                .unwrap()
+                .share_status
+        );
+        store.set_share_status(&A, true).unwrap();
+        store.upsert(PairedPeer::new("win", &B)).unwrap();
+        assert!(
+            !PeerStore::open(&path)
+                .unwrap()
+                .find(&B)
+                .unwrap()
+                .share_status
+        );
     }
 
     #[test]

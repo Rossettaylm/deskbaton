@@ -264,6 +264,10 @@ struct PanelObserver {
 }
 
 impl LinkObserver for PanelObserver {
+    fn status_changed(&self) {
+        let _ = self.app.emit_to(PANEL, "peer-status-changed", ());
+    }
+
     fn changed(&self) {
         let _ = self.app.emit_to(PANEL, "devices-changed", ());
         let Some(slot) = self.app.try_state::<AgentSlot>() else {

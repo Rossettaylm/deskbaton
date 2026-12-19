@@ -1,5 +1,8 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CGSession.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/IOMessage.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
@@ -97,4 +100,37 @@ int32_t deskbaton_watch_wake(deskbaton_wake_cb cb) {
                        kCFRunLoopDefaultMode);
     CFRunLoopRun();
     return DESKBATON_OK;
+}
+
+void deskbaton_device_status(int32_t *ac, int32_t *battery, int32_t *charging, int32_t *locked) {
+    @autoreleasepool {
+        *ac = *battery = *charging = *locked = -1;
+        NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        // 已登录的前台会话在解锁时通常没有 ScreenIsLocked 键。
+        NSNumber *flag = session[@"CGSSessionScreenIsLocked"];
+        if (flag) {
+            *locked = flag.boolValue;
+        } else if ([session[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue] &&
+                   [session[(__bridge NSString *)kCGSessionLoginDoneKey] boolValue]) {
+            *locked = 0;
+        }
+
+        CFTypeRef info = IOPSCopyPowerSourcesInfo();
+        if (!info) return;
+        NSArray *sources = CFBridgingRelease(IOPSCopyPowerSourcesList(info));
+        for (id source in sources) {
+            NSDictionary *d = (__bridge NSDictionary *)IOPSGetPowerSourceDescription(info, (__bridge CFTypeRef)source);
+            if (![d[@kIOPSTypeKey] isEqual:@kIOPSInternalBatteryType]) continue;
+            NSString *state = d[@kIOPSPowerSourceStateKey];
+            if ([state isEqual:@kIOPSACPowerValue]) *ac = 1;
+            if ([state isEqual:@kIOPSBatteryPowerValue]) *ac = 0;
+            NSNumber *value = d[@kIOPSCurrentCapacityKey];
+            double maximum = [d[@kIOPSMaxCapacityKey] doubleValue];
+            if (value && maximum > 0 && value.doubleValue >= 0 && value.doubleValue <= maximum)
+                *battery = (int32_t)lround(100 * value.doubleValue / maximum);
+            if (d[@kIOPSIsChargingKey]) *charging = [d[@kIOPSIsChargingKey] boolValue];
+            break;
+        }
+        CFRelease(info);
+    }
 }

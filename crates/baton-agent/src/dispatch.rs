@@ -1,4 +1,4 @@
-//! 当前用户的文件命令。与调试通道共用原子请求文件，但使用独立目录、独立请求类型。
+//! 当前用户的设备与文件命令。与调试通道共用原子请求文件，但使用独立目录、独立请求类型。
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,6 +17,13 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// 按完整配对指纹开启或关闭本机电量、供电与锁屏状态共享
+    ShareStatus {
+        #[arg(long)]
+        to: String,
+        #[arg(value_parser = ["on", "off"])]
+        mode: String,
+    },
     /// 将文件或目录发送到已配对的电脑
     Send {
         /// 指定唯一设备名或完整配对指纹
@@ -33,6 +40,7 @@ pub enum Command {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Devices,
+    ShareStatus { fingerprint: String, enabled: bool },
     Send { device: Target, paths: Vec<PathBuf> },
     Result { peer: String, id: SessionId },
 }
@@ -62,7 +70,25 @@ pub fn start(agent: &Agent, lab: bool) -> Result<control::Server> {
                 .collect::<Vec<_>>()
         };
         match request {
-            Request::Devices => Ok(json!(paired())),
+            Request::Devices => {
+                let devices: Vec<_> = link.snapshot().paired.into_iter().map(|p| {
+                    json!({
+                        "name": p.peer.name, "fingerprint": p.peer.fingerprint, "online": p.online,
+                        "share_status": p.share_status, "status": p.status,
+                        "status_age_secs": p.status_age_secs, "last_seen_secs": p.last_seen_secs,
+                    })
+                }).collect();
+                Ok(Value::Array(devices))
+            }
+            Request::ShareStatus {
+                fingerprint,
+                enabled,
+            } => {
+                let fp = baton_net::auth::parse_fingerprint(&fingerprint)
+                    .ok_or_else(|| Error::Config("请指定完整配对指纹".into()))?;
+                link.set_share_status(&fp, enabled)?;
+                Ok(json!(true))
+            }
             Request::Send { device, paths } => {
                 let peers = paired();
                 let target = select(&peers, Some(&device.name))?;
@@ -125,6 +151,13 @@ impl Command {
             }
             control::call(&dir, req, 60)
         };
+        if let Self::ShareStatus { to, mode } = self {
+            call(Request::ShareStatus {
+                fingerprint: to,
+                enabled: mode == "on",
+            })?;
+            return Ok(());
+        }
         let devices = call(Request::Devices)?;
         if matches!(self, Self::Devices { json: true }) {
             println!("{devices}");

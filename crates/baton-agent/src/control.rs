@@ -167,7 +167,9 @@ impl Agent {
             Action::ReturnWhenHolding { peer } => self.arm_return(DeviceId(peer)),
             Action::Test => {
                 lab::exercise(self)?;
-                Ok(json!({"pairing":true, "roundtrip":true, "clipboard":true, "file":true}))
+                Ok(
+                    json!({"pairing":true, "peer_status":true, "roundtrip":true, "clipboard":true, "file":true}),
+                )
             }
             Action::Quit if self.lab.is_some() => {
                 let _ = self.events().send(Event::Shutdown);

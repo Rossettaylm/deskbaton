@@ -115,6 +115,18 @@ pub fn pair_device(
 }
 
 #[tauri::command]
+pub fn set_share_status(
+    slot: State<'_, AgentSlot>,
+    fingerprint: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let fp = auth::parse_fingerprint(&fingerprint).ok_or("设备指纹格式不对")?;
+    link(&slot)?
+        .set_share_status(&fp, enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn unpair_device(slot: State<'_, AgentSlot>, fingerprint: String) -> Result<(), String> {
     let fingerprint = auth::parse_fingerprint(&fingerprint).ok_or("设备指纹格式不对")?;
     link(&slot)?.unpair(&fingerprint).map_err(|e| e.to_string())

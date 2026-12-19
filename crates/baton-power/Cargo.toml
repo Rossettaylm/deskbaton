@@ -19,6 +19,7 @@ baton-macos-sys.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
 ] }
 

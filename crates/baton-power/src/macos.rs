@@ -186,6 +186,23 @@ fn check(rc: i32, what: &'static str) -> Result<()> {
     }
 }
 
+pub(super) fn device_status() -> baton_core::state::DeviceStatus {
+    let (mut ac, mut battery, mut charging, mut locked) = (-1, -1, -1, -1);
+    // SAFETY: 四个输出指针均指向独立的栈变量，原生函数只在调用期间写入。
+    unsafe { sys::deskbaton_device_status(&mut ac, &mut battery, &mut charging, &mut locked) };
+    let flag = |value| match value {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    baton_core::state::DeviceStatus {
+        ac: flag(ac),
+        battery: u8::try_from(battery).ok().filter(|n| *n <= 100),
+        charging: flag(charging),
+        locked: flag(locked),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -63,3 +63,16 @@ mod unsupported {
         }
     }
 }
+
+pub struct SystemStatus;
+
+impl baton_core::ports::StatusSource for SystemStatus {
+    fn sample(&self) -> baton_core::Result<baton_core::state::DeviceStatus> {
+        #[cfg(target_os = "macos")]
+        return Ok(macos::device_status());
+        #[cfg(target_os = "windows")]
+        return Ok(windows::device_status());
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        Err(baton_core::Error::Unsupported("当前操作系统的设备状态"))
+    }
+}

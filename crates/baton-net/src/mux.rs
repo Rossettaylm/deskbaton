@@ -9,6 +9,7 @@ use crate::transfer::OutgoingTransfer;
 pub struct SendQueue {
     control: VecDeque<Frame>,
     transfers: VecDeque<OutgoingTransfer>,
+    status: Option<Frame>,
 }
 
 impl SendQueue {
@@ -20,12 +21,19 @@ impl SendQueue {
         self.transfers.push_back(transfer);
     }
 
+    pub fn replace_status(&mut self, frame: Frame) {
+        self.status = Some(frame);
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.control.is_empty() && self.transfers.is_empty()
+        self.control.is_empty() && self.status.is_none() && self.transfers.is_empty()
     }
 
     pub fn next_frame(&mut self) -> Option<Frame> {
         if let Some(frame) = self.control.pop_front() {
+            return Some(frame);
+        }
+        if let Some(frame) = self.status.take() {
             return Some(frame);
         }
         while let Some(mut transfer) = self.transfers.pop_front() {

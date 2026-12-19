@@ -117,7 +117,9 @@ impl Agent {
                 link_config.listen = addr;
             }
             link_config.discovery = false;
+            link_config.status_source = Some(Arc::new(lab::Power));
         } else {
+            link_config.status_source = Some(Arc::new(baton_power::SystemStatus));
             baton_power::spawn_network_wake_watch(events.clone());
         }
         link_config.me.input_code = my_code;

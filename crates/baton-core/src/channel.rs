@@ -12,4 +12,6 @@ impl ChannelId {
     pub const CLIPBOARD: Self = Self(1);
     /// 文件快传，只出现在文件连接上。
     pub const FILE: Self = Self(2);
+    /// 独立于交棒的基础状态快照。
+    pub const STATUS: Self = Self(3);
 }

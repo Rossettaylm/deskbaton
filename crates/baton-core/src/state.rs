@@ -11,3 +11,13 @@ pub enum AgentState {
     HandingOff(HandoffId),
     Receiving(HandoffId),
 }
+
+/// 只读设备状态。未知值不同于未接电、未充电或已解锁。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceStatus {
+    pub ac: Option<bool>,
+    pub battery: Option<u8>,
+    pub charging: Option<bool>,
+    pub locked: Option<bool>,
+}

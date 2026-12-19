@@ -777,3 +777,54 @@ fn file_upload_to_offline_peer_fails() {
     let (a, _rx) = start(Device::new("mac").config(local(), &[]));
     assert!(a.open_upload(&DeviceId("win".into()), 1, "t").is_err());
 }
+
+#[test]
+fn status_is_opt_in_and_limited_to_the_current_connection() {
+    use baton_core::state::DeviceStatus;
+
+    struct Meter;
+    impl StatusSource for Meter {
+        fn sample(&self) -> Result<DeviceStatus> {
+            Ok(DeviceStatus {
+                battery: Some(42),
+                locked: Some(false),
+                ..Default::default()
+            })
+        }
+    }
+
+    let (mac, win) = (Device::new("mac"), Device::new("win"));
+    let mut config = with_token(mac.config(local(), &[]), "token");
+    config.status_source = Some(Arc::new(Meter));
+    let (a, a_rx) = start(config);
+    let (b, b_rx) = start(with_token(
+        win.config(local(), &[("mac", a.local_addr())]),
+        "token",
+    ));
+    expect(&a_rx, "win 上线", is_online("win"));
+    expect(&b_rx, "mac 上线", is_online("mac"));
+    let fp = win.identity.fingerprint;
+    assert!(!a.snapshot().paired[0].peer.share_status);
+    assert!(a.set_share_status(&[0; 32], true).is_err());
+    assert!(b.snapshot().paired[0].status.is_none());
+    a.set_share_status(&fp, true).unwrap();
+    wait_for("共享", WAIT, || {
+        b.snapshot().paired[0].status == Meter.sample().ok()
+    });
+    assert!(a.snapshot().paired[0].status.is_none());
+    a.set_share_status(&fp, false).unwrap();
+    wait_for("撤销", WAIT, || {
+        b.snapshot().paired[0].status_age_secs.is_none()
+    });
+    a.set_share_status(&fp, true).unwrap();
+    wait_for("重新授权", WAIT, || {
+        b.snapshot().paired[0].status.is_some()
+    });
+    drop(a);
+    expect(&b_rx, "mac 离线", is_offline("mac"));
+    let offline = &b.snapshot().paired[0];
+    assert!(offline.status.is_none() && offline.status_age_secs.is_none());
+    assert!(offline.last_seen_secs.is_some());
+    b.unpair(&mac.identity.fingerprint).unwrap();
+    assert!(lock(&b.shared.last_seen).is_empty());
+}

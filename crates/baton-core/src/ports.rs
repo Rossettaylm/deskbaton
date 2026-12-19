@@ -195,3 +195,8 @@ pub trait ClipboardAccess: Send + Sync {
         self.write(content)
     }
 }
+
+/// 只读采集，不唤醒显示器、不申请保持唤醒。
+pub trait StatusSource: Send + Sync {
+    fn sample(&self) -> Result<crate::state::DeviceStatus>;
+}

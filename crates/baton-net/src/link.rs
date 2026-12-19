@@ -3,19 +3,20 @@
 mod dial;
 mod file_conn;
 mod handshake;
+mod status;
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use baton_core::channel::ChannelId;
 use baton_core::event::{Event, PeerInfo};
 use baton_core::files::SessionId;
 use baton_core::ids::{DeviceId, HandoffId, InputCode, Platform};
 use baton_core::participant::Payload;
-use baton_core::ports::PeerLink;
+use baton_core::ports::{PeerLink, StatusSource};
 use baton_core::protocol::Message;
 use baton_core::state::AgentState;
 use baton_core::{Error, Result};
@@ -57,6 +58,7 @@ pub struct PeerAddr {
 pub trait LinkObserver: Send + Sync {
     /// 设备、配对会话、连接状态，或本机、对端的持棒状态变了，调用 [`TcpPeerLink::snapshot`] 取最新状态。
     fn changed(&self);
+    fn status_changed(&self) {}
     /// 一次性提示，如「已与 X 配对」。
     fn notice(&self, message: &str);
 }
@@ -73,6 +75,7 @@ pub struct LinkConfig {
     pub observer: Option<Arc<dyn LinkObserver>>,
     /// 开启 mDNS 广播与浏览。
     pub discovery: bool,
+    pub status_source: Option<Arc<dyn StatusSource>>,
     pub heartbeat_interval: Duration,
     /// 连续这么多个心跳周期收不到任何帧即判定离线。
     pub missed_heartbeats: u32,
@@ -94,6 +97,7 @@ impl LinkConfig {
             token: None,
             observer: None,
             discovery: false,
+            status_source: None,
             heartbeat_interval: Duration::from_secs(2),
             missed_heartbeats: 3,
         }
@@ -125,6 +129,11 @@ pub struct PairedStatus {
     pub online: bool,
     /// 对端最近一次心跳报告自己持棒。
     pub holding: bool,
+    pub share_status: bool,
+    pub status: Option<baton_core::state::DeviceStatus>,
+    /// 在线时最近快照的年龄；过期时保留年龄，清除读数。
+    pub status_age_secs: Option<u64>,
+    pub last_seen_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -201,6 +210,8 @@ impl TcpPeerLink {
             state: Mutex::new(AgentState::Idle),
             pulls: Mutex::default(),
             conns: Mutex::new(HashMap::new()),
+            last_seen: Mutex::default(),
+            sample_now: Notify::new(),
             sessions: Mutex::new(HashMap::new()),
             rejected: Mutex::new(HashSet::new()),
             auto_paused: Mutex::new(HashSet::new()),
@@ -210,6 +221,9 @@ impl TcpPeerLink {
             next_transfer: AtomicU64::new(0),
             next_session: AtomicU64::new(1),
         });
+        if let Some(source) = config.status_source {
+            runtime.spawn(status::publish(Arc::clone(&shared), source));
+        }
         runtime.spawn(accept_loop(Arc::clone(&shared), listener));
         runtime.spawn(dial::supervise(Arc::clone(&shared)));
         Ok(Self {
@@ -235,7 +249,22 @@ impl TcpPeerLink {
                 let conn = conns
                     .get(&peer.device_id())
                     .filter(|c| peer.matches(&c.fingerprint));
+                let (status, status_age_secs) = conn
+                    .map(|c| c.inbox.snapshot(Instant::now()))
+                    .unwrap_or_default();
                 PairedStatus {
+                    share_status: peer.share_status,
+                    status,
+                    status_age_secs,
+                    last_seen_secs: if conn.is_none() {
+                        auth::parse_fingerprint(&peer.fingerprint).and_then(|fp| {
+                            lock(&self.shared.last_seen)
+                                .get(&fp)
+                                .map(|t| t.elapsed().as_secs())
+                        })
+                    } else {
+                        None
+                    },
                     online: conn.is_some(),
                     holding: conn.is_some_and(|c| c.state == AgentState::Holding),
                     peer,
@@ -420,6 +449,7 @@ impl TcpPeerLink {
         for outbox in closing {
             outbox.close();
         }
+        lock(&self.shared.last_seen).remove(fingerprint);
         if let Some(peer) = removed {
             log::info!("已取消与 {} 的配对", peer.name);
             self.shared.emit(Event::PeerRemoved(peer.device_id()));
@@ -500,6 +530,8 @@ struct Shared {
     state: Mutex<AgentState>,
     pulls: Mutex<HashMap<(DeviceId, SessionId), file_conn::PendingPull>>,
     conns: Mutex<HashMap<DeviceId, Conn>>,
+    last_seen: Mutex<HashMap<Fingerprint, Instant>>,
+    sample_now: Notify,
     sessions: Mutex<HashMap<u64, Session>>,
     /// 本次运行中被用户拒绝或取消配对的指纹。
     rejected: Mutex<HashSet<Fingerprint>>,
@@ -518,6 +550,9 @@ struct Conn {
     dialer: DeviceId,
     fingerprint: Fingerprint,
     outbox: Arc<Outbox>,
+    last_rx: Instant,
+    inbox: status::Inbox,
+    sent: Option<(baton_core::state::DeviceStatus, Instant)>,
     /// 对端最近一次心跳里的状态。
     state: AgentState,
     /// 文件连接拨往的地址：本连接的对端 IP + 它声明的监听端口。
@@ -570,9 +605,13 @@ impl Shared {
                 fingerprint,
                 outbox,
                 state: AgentState::Idle,
+                last_rx: Instant::now(),
+                inbox: status::Inbox::default(),
+                sent: None,
                 file_addr,
             },
         );
+        self.sample_now.notify_one();
         Some(generation)
     }
 
@@ -580,7 +619,11 @@ impl Shared {
     fn unregister(&self, peer: &DeviceId, generation: u64) -> bool {
         let mut conns = lock(&self.conns);
         if conns.get(peer).is_some_and(|c| c.generation == generation) {
-            conns.remove(peer);
+            if let Some(c) = conns.remove(peer)
+                && self.store.find(&c.fingerprint).is_some()
+            {
+                lock(&self.last_seen).insert(c.fingerprint, c.last_rx);
+            }
             return true;
         }
         false
@@ -860,6 +903,24 @@ async fn read_loop<R: AsyncRead + Unpin>(
             },
             _ = &mut closed => return Ok(()),
         };
+        {
+            let mut conns = lock(&shared.conns);
+            let Some(conn) = conns
+                .get_mut(peer)
+                .filter(|c| std::ptr::eq(c.outbox.as_ref(), outbox))
+            else {
+                return Ok(());
+            };
+            conn.last_rx = Instant::now();
+            if frame.channel == ChannelId::STATUS {
+                let changed = conn.inbox.receive(peer, frame);
+                drop(conns);
+                if changed {
+                    shared.status_changed();
+                }
+                continue;
+            }
+        }
         dispatch(shared, &mut reassembler, peer, frame);
     }
 }

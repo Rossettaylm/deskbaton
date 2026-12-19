@@ -63,6 +63,17 @@ impl DisplayControl for Monitor {
 
 pub(super) struct Power;
 
+impl baton_core::ports::StatusSource for Power {
+    fn sample(&self) -> Result<baton_core::state::DeviceStatus> {
+        Ok(baton_core::state::DeviceStatus {
+            ac: Some(true),
+            battery: Some(82),
+            charging: Some(false),
+            locked: Some(true),
+        })
+    }
+}
+
 impl PowerControl for Power {
     fn stay_awake(&self, _: Duration) -> Result<AwakeGuard> {
         Ok(AwakeGuard::noop())
@@ -200,6 +211,15 @@ pub(super) fn exercise(local: &Agent) -> Result<()> {
         .ok_or(Error::Unsupported("模拟对端未初始化"))?;
     wait_until("TLS 配对", || {
         local.link.is_online(peer.me()) && peer.link.is_online(local.me())
+    })?;
+    let fp = baton_net::auth::parse_fingerprint(&local.link.snapshot().fingerprint)
+        .ok_or(Error::Unsupported("模拟设备指纹"))?;
+    peer.link.set_share_status(&fp, true)?;
+    wait_until("接收模拟对端状态", || {
+        local.link.snapshot().paired.iter().any(|p| {
+            p.status
+                .is_some_and(|s| s.battery == Some(82) && s.locked == Some(true))
+        })
     })?;
     let transfer = |from: &Agent, to: &Agent| -> Result<()> {
         from.debug_handoff(&to.me().0)?;

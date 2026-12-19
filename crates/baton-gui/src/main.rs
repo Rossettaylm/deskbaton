@@ -184,6 +184,7 @@ fn main() -> ExitCode {
             commands::app_version,
             devices::agent_status,
             devices::list_devices,
+            devices::set_share_status,
             devices::clipboard_pending,
             devices::confirm_pairing,
             devices::pair_device,

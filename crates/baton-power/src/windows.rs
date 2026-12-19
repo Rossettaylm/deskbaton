@@ -88,3 +88,62 @@ fn end() {
 fn lock() -> std::sync::MutexGuard<'static, Option<Request>> {
     REQUEST.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+pub(super) fn device_status() -> baton_core::state::DeviceStatus {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status = baton_core::state::DeviceStatus {
+        locked: session_locked(),
+        ..Default::default()
+    };
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: 指针在调用期间指向可写的 SYSTEM_POWER_STATUS。
+    if unsafe { GetSystemPowerStatus(&mut power) }.is_ok() {
+        status.ac = match power.ACLineStatus {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        // 255 表示未知，位 7 表示未安装系统电池。
+        if power.BatteryFlag != 255 && power.BatteryFlag & 128 == 0 {
+            status.battery = (power.BatteryLifePercent <= 100).then_some(power.BatteryLifePercent);
+            status.charging = Some(power.BatteryFlag & 8 != 0);
+        }
+    }
+    status
+}
+
+fn session_locked() -> Option<bool> {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory,
+        WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    };
+    let mut ptr = windows::core::PWSTR::null();
+    let mut size = 0;
+    // SAFETY: 查询本进程所在会话，两个输出参数在调用期间有效。
+    unsafe {
+        WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut ptr,
+            &mut size,
+        )
+    }
+    .ok()?;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: WTS 为该类查询返回 WTSINFOEXW，先核对长度和联合体层级，复制标志后释放一次。
+    let flag = unsafe {
+        let info = ptr.0.cast::<WTSINFOEXW>();
+        let value = (size as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1)
+            .then(|| (*info).Data.WTSInfoExLevel1.SessionFlags as u32);
+        WTSFreeMemory(ptr.0.cast());
+        value
+    };
+    match flag? {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
+    }
+}

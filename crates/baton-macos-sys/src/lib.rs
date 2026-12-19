@@ -85,6 +85,12 @@ unsafe extern "C" {
     pub fn deskbaton_stay_awake_begin() -> i32;
     pub fn deskbaton_stay_awake_end() -> i32;
     pub fn deskbaton_wake_display() -> i32;
+    pub fn deskbaton_device_status(
+        ac: *mut i32,
+        battery: *mut i32,
+        charging: *mut i32,
+        locked: *mut i32,
+    );
     pub fn deskbaton_wake_time() -> i64;
     pub fn deskbaton_watch_wake(cb: Option<unsafe extern "C" fn(i32, i64)>) -> i32;
 
