@@ -37,27 +37,47 @@ impl DisplayControl for MacDdc {
 
 fn get_vcp(display: &DisplayId, code: u8) -> Result<VcpRead> {
     let index = index_of(display)?;
+    retry(|| read_once(index, code))
+}
+
+fn read_once(index: u32, code: u8) -> Result<VcpRead> {
     let request = mccs::get_vcp_request(code);
-    retry(|| {
-        let mut reply = [0u8; mccs::VCP_REPLY_LEN];
-        transact(index, &request, &mut reply)?;
-        match mccs::classify_vcp_reply(code, &reply)? {
-            mccs::VcpReply::Ready(value) => Ok(VcpRead::Value(value)),
-            mccs::VcpReply::Unsupported => Ok(VcpRead::Unsupported),
-            mccs::VcpReply::NotReady => Err(Error::Ddc(format!(
-                "显示器回了空消息，没有给出 VCP 0x{code:02X} 的值"
-            ))),
-        }
-    })
+    let mut reply = [0u8; mccs::VCP_REPLY_LEN];
+    transact(index, &request, &mut reply)?;
+    match mccs::classify_vcp_reply(code, &reply)? {
+        mccs::VcpReply::Ready(value) => Ok(VcpRead::Value(value)),
+        mccs::VcpReply::Unsupported => Ok(VcpRead::Unsupported),
+        mccs::VcpReply::NotReady => Err(Error::Ddc(format!(
+            "显示器回了空消息，没有给出 VCP 0x{code:02X} 的值"
+        ))),
+    }
 }
 
 fn set_vcp(display: &DisplayId, code: u8, value: u16) -> Result<()> {
     let index = index_of(display)?;
     let request = mccs::set_vcp_request(code, value);
-    retry(|| write(index, &request))
+    retry(|| {
+        write(index, &request)?;
+        if code == vcp::BRIGHTNESS {
+            // I2C 写成功只保证报文已发出。等显示器处理后才查询，避免读到旧值。
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            confirm_brightness(value, read_once(index, code)?)?;
+        }
+        Ok(())
+    })
 }
 
-/// macOS 不给显示器的 DP / HDMI 音频设备提供音量控制，没有系统音量兜底。
+fn confirm_brightness(requested: u16, read: VcpRead) -> Result<()> {
+    match read {
+        VcpRead::Value(value) if value.current == requested => Ok(()),
+        VcpRead::Value(value) => Err(Error::Levels(format!(
+            "显示器未采用亮度设置（写入 {requested}，读回 {}）",
+            value.current
+        ))),
+        VcpRead::Unsupported => Err(Error::Levels("显示器无法回读亮度".into())),
+    }
+}
+
 pub struct MacLevels;
 
 impl Backend for MacLevels {
@@ -124,16 +144,39 @@ impl Backend for MacLevels {
         DimCurve::Linear { floor: 0.15 }
     }
 
-    fn endpoint(&self, _: &str) -> Result<Option<EndpointVolume>> {
-        Ok(None)
+    fn endpoint(&self) -> Result<Option<EndpointVolume>> {
+        let (mut level, mut muted) = (0.0, -1);
+        // SAFETY: 两个局部变量在调用期间均可写，原生函数不保留指针。
+        let rc = unsafe { sys::deskbaton_audio_get(&mut level, &mut muted) };
+        if matches!(rc, sys::ERR_UNIMPLEMENTED | sys::ERR_NOT_FOUND) {
+            return Ok(None);
+        }
+        audio_result(rc, "读取系统音量")?;
+        Ok(Some(EndpointVolume {
+            level,
+            muted: (muted >= 0).then_some(muted != 0),
+        }))
     }
 
-    fn set_endpoint_level(&self, _: &str, _: f32) -> Result<()> {
-        Err(Error::Unsupported("macOS 调显示器的系统音量"))
+    fn set_endpoint_level(&self, level: f32) -> Result<()> {
+        // SAFETY: 标量按值传入，范围为 0–1。
+        let rc = unsafe { sys::deskbaton_audio_set_level(level.clamp(0.0, 1.0)) };
+        audio_result(rc, "调节系统音量")
     }
 
-    fn set_endpoint_mute(&self, _: &str, _: bool) -> Result<()> {
-        Err(Error::Unsupported("macOS 调显示器的系统音量"))
+    fn set_endpoint_mute(&self, muted: bool) -> Result<()> {
+        // SAFETY: 静音状态按值传入，只可能为 0 或 1。
+        let rc = unsafe { sys::deskbaton_audio_set_mute(u32::from(muted)) };
+        audio_result(rc, "设置系统静音")
+    }
+}
+
+fn audio_result(rc: i32, action: &'static str) -> Result<()> {
+    match rc {
+        sys::OK => Ok(()),
+        sys::ERR_NOT_FOUND => Err(Error::Levels("找不到系统默认音频输出".into())),
+        sys::ERR_UNIMPLEMENTED => Err(Error::Unsupported(action)),
+        _ => Err(Error::Levels(format!("{action}失败（原生错误码 {rc}）"))),
     }
 }
 
@@ -269,6 +312,14 @@ mod tests {
             }
         }
         r
+    }
+
+    #[test]
+    fn brightness_requires_matching_readback() {
+        let reading = |current| VcpRead::Value(vcp::VcpValue { current, max: 100 });
+        assert!(confirm_brightness(60, reading(64)).is_err());
+        assert!(confirm_brightness(60, VcpRead::Unsupported).is_err());
+        assert!(confirm_brightness(60, reading(60)).is_ok());
     }
 
     #[test]

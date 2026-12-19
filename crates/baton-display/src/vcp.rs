@@ -3,11 +3,6 @@
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub const INPUT_SOURCE: u8 = 0x60;
 pub const BRIGHTNESS: u8 = 0x10;
-pub const VOLUME: u8 = 0x62;
-/// `1` 静音，`2` 取消静音。
-pub const MUTE: u8 = 0x8D;
-pub const MUTE_ON: u16 = 1;
-pub const MUTE_OFF: u16 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VcpValue {

@@ -1,10 +1,8 @@
-//! 显示器亮度、音量与静音：优先经 DDC 调显示器本身，显示器明确回「不支持」时，亮度改用软件调光，
-//! 音量改调系统里这台显示器的音频端点。读写失败只报错，不切换路径。
+//! 显示器亮度经 DDC 或软件调光控制，音量与静音跟随本机默认输出。
 
 use std::collections::HashMap;
 
 use baton_core::ids::DisplayId;
-use baton_core::ports::DisplayInfo;
 use baton_core::{Error, Result};
 
 use crate::vcp::{self, VcpRead};
@@ -22,13 +20,13 @@ pub struct Slider {
     pub source: Source,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LevelsView {
     /// `None`：DDC 不支持，且读不到这台显示器的 gamma 表。
     pub brightness: Option<Slider>,
-    /// `None`：DDC 不支持，系统里也没有唯一对应的音频端点。
+    pub brightness_error: Option<String>,
     pub volume: Option<Slider>,
-    /// `None`：没有可用的静音开关。
+    pub volume_error: Option<String>,
     pub muted: Option<bool>,
 }
 
@@ -51,7 +49,7 @@ pub(crate) struct GammaTable {
 pub(crate) struct EndpointVolume {
     /// 0–1，系统音量滑条的刻度。
     pub level: f32,
-    pub muted: bool,
+    pub muted: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,30 +71,15 @@ pub(crate) trait Backend: Send {
     /// 写入后系统没有采用时返回错误。
     fn set_gamma(&self, display: &DisplayId, table: &GammaTable) -> Result<()>;
     fn dim_curve(&self) -> DimCurve;
-    /// 名称包含 `matcher`（不区分大小写）的音频输出端点恰好一个时返回它的音量。
-    fn endpoint(&self, matcher: &str) -> Result<Option<EndpointVolume>>;
-    fn set_endpoint_level(&self, matcher: &str, level: f32) -> Result<()>;
-    fn set_endpoint_mute(&self, matcher: &str, muted: bool) -> Result<()>;
+    fn endpoint(&self) -> Result<Option<EndpointVolume>>;
+    fn set_endpoint_level(&self, level: f32) -> Result<()>;
+    fn set_endpoint_mute(&self, muted: bool) -> Result<()>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrightnessPath {
     Ddc { max: u16 },
     Gamma,
-    Unsupported,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VolumePath {
-    Ddc { max: u16 },
-    System,
-    Unsupported,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MutePath {
-    Ddc,
-    System,
     Unsupported,
 }
 
@@ -109,109 +92,78 @@ struct Dimmed {
 /// 面板进程内唯一一份，持有路径判定结果和软件调光的基准表。
 pub struct Levels {
     backend: Box<dyn Backend>,
-    audio_device: Option<String>,
     brightness: HashMap<DisplayId, BrightnessPath>,
-    volume: HashMap<DisplayId, VolumePath>,
-    mute: HashMap<DisplayId, MutePath>,
     dimmed: HashMap<DisplayId, Dimmed>,
+}
+
+impl Default for Levels {
+    fn default() -> Self {
+        Self::with_backend(crate::platform_levels_backend())
+    }
 }
 
 impl Levels {
     pub fn simulated() -> Self {
-        Self::with_backend(
-            Box::new(Simulated(std::cell::Cell::new([65, 35, vcp::MUTE_OFF]))),
-            None,
-        )
+        Self::with_backend(Box::new(Simulated {
+            brightness: std::cell::Cell::new(65),
+            volume: std::cell::Cell::new(0.35),
+            muted: std::cell::Cell::new(false),
+        }))
     }
 
-    /// `audio_device` 为找音频端点用的名称子串，`None` 时用显示器型号。
-    pub fn new(audio_device: Option<String>) -> Self {
-        Self::with_backend(crate::platform_levels_backend(), audio_device)
-    }
-
-    pub(crate) fn with_backend(backend: Box<dyn Backend>, audio_device: Option<String>) -> Self {
+    fn with_backend(backend: Box<dyn Backend>) -> Self {
         Self {
             backend,
-            audio_device: audio_device.filter(|s| !s.trim().is_empty()),
             brightness: HashMap::new(),
-            volume: HashMap::new(),
-            mute: HashMap::new(),
             dimmed: HashMap::new(),
         }
     }
 
-    pub fn read(&mut self, display: &DisplayInfo) -> Result<LevelsView> {
-        let brightness = self.read_brightness(&display.id)?;
-        let (volume, endpoint) = self.read_volume(display)?;
-        let muted = self.read_mute(&display.id, endpoint)?;
-        Ok(LevelsView {
-            brightness,
-            volume,
-            muted,
-        })
+    pub fn read(&mut self, id: &DisplayId) -> LevelsView {
+        let mut view = LevelsView::default();
+        match self.read_brightness(id) {
+            Ok(slider) => view.brightness = slider,
+            Err(e) => view.brightness_error = Some(e.to_string()),
+        }
+        match self.backend.endpoint() {
+            Ok(Some(endpoint)) => {
+                view.volume = Some(Slider {
+                    percent: (endpoint.level.clamp(0.0, 1.0) * 100.0).round() as u8,
+                    source: Source::System,
+                });
+                view.muted = endpoint.muted;
+            }
+            Ok(None) => {}
+            Err(e) => view.volume_error = Some(e.to_string()),
+        }
+        view
     }
 
-    /// `value`：亮度、音量为 0–100 的百分比，静音为 0 / 1。
-    pub fn set(&mut self, display: &DisplayInfo, control: Control, value: u8) -> Result<()> {
-        let id = &display.id;
-        if !(self.brightness.contains_key(id)
-            && self.volume.contains_key(id)
-            && self.mute.contains_key(id))
-        {
-            self.read(display)?;
-        }
+    /// 亮度和音量为百分比，静音为 0 / 1。
+    pub fn set(&mut self, id: &DisplayId, control: Control, value: u8) -> Result<()> {
         let percent = value.min(100);
         match control {
-            Control::Brightness => match self
-                .brightness
-                .get(id)
-                .copied()
-                .unwrap_or(BrightnessPath::Unsupported)
-            {
-                BrightnessPath::Ddc { max } => {
-                    self.backend
-                        .set_vcp(id, vcp::BRIGHTNESS, to_raw(percent, max, false))
+            Control::Volume => self.backend.set_endpoint_level(f32::from(percent) / 100.0),
+            Control::Mute => self.backend.set_endpoint_mute(value != 0),
+            Control::Brightness => {
+                if !self.brightness.contains_key(id) {
+                    self.read_brightness(id)?;
                 }
-                BrightnessPath::Gamma => self.dim(id, percent),
-                BrightnessPath::Unsupported => Err(Error::Unsupported("调这台显示器的亮度")),
-            },
-            Control::Volume => match self
-                .volume
-                .get(id)
-                .copied()
-                .unwrap_or(VolumePath::Unsupported)
-            {
-                VolumePath::Ddc { max } => {
-                    self.backend
-                        .set_vcp(id, vcp::VOLUME, to_raw(percent, max, true))
+                match self.brightness.get(id) {
+                    Some(BrightnessPath::Ddc { max }) => {
+                        self.backend
+                            .set_vcp(id, vcp::BRIGHTNESS, to_raw(percent, *max))
+                    }
+                    Some(BrightnessPath::Gamma) => self.dim(id, percent),
+                    _ => Err(Error::Unsupported("调这台显示器的亮度")),
                 }
-                VolumePath::System => self
-                    .backend
-                    .set_endpoint_level(&self.matcher(display), f32::from(percent) / 100.0),
-                VolumePath::Unsupported => Err(Error::Unsupported("调这台显示器的音量")),
-            },
-            Control::Mute => match self.mute.get(id).copied().unwrap_or(MutePath::Unsupported) {
-                MutePath::Ddc => {
-                    let code = if value != 0 {
-                        vcp::MUTE_ON
-                    } else {
-                        vcp::MUTE_OFF
-                    };
-                    self.backend.set_vcp(id, vcp::MUTE, code)
-                }
-                MutePath::System => self
-                    .backend
-                    .set_endpoint_mute(&self.matcher(display), value != 0),
-                MutePath::Unsupported => Err(Error::Unsupported("这台显示器的静音")),
-            },
+            }
         }
     }
 
-    /// 下次 `read` 重新判定各项走哪条路径；不影响软件调光。
+    /// 下次 `read` 重新判定亮度路径；不影响软件调光。
     pub fn forget(&mut self) {
         self.brightness.clear();
-        self.volume.clear();
-        self.mute.clear();
     }
 
     /// 当前由本进程调暗的显示器。
@@ -229,12 +181,6 @@ impl Levels {
                 log::warn!("复原 {} 的软件调光失败：{e}", id.0);
             }
         }
-    }
-
-    fn matcher(&self, display: &DisplayInfo) -> String {
-        self.audio_device
-            .clone()
-            .unwrap_or_else(|| display.model.trim().to_owned())
     }
 
     fn read_brightness(&mut self, id: &DisplayId) -> Result<Option<Slider>> {
@@ -259,73 +205,6 @@ impl Levels {
         };
         self.brightness.insert(id.clone(), path);
         Ok(slider)
-    }
-
-    fn read_volume(
-        &mut self,
-        display: &DisplayInfo,
-    ) -> Result<(Option<Slider>, Option<EndpointVolume>)> {
-        let id = &display.id;
-        let read = match self.volume.get(id) {
-            Some(VolumePath::Unsupported) => return Ok((None, None)),
-            Some(VolumePath::System) => VcpRead::Unsupported,
-            _ => self.backend.get_vcp(id, vcp::VOLUME)?,
-        };
-        let (path, slider, endpoint) = match read {
-            VcpRead::Value(value) => {
-                let max = effective_max(value.max);
-                let slider = Slider {
-                    percent: to_percent(value.current, max),
-                    source: Source::Ddc,
-                };
-                (VolumePath::Ddc { max }, Some(slider), None)
-            }
-            VcpRead::Unsupported => match self.system_endpoint(display)? {
-                Some(endpoint) => {
-                    let slider = Slider {
-                        percent: (endpoint.level.clamp(0.0, 1.0) * 100.0).round() as u8,
-                        source: Source::System,
-                    };
-                    (VolumePath::System, Some(slider), Some(endpoint))
-                }
-                None => (VolumePath::Unsupported, None, None),
-            },
-        };
-        self.volume.insert(id.clone(), path);
-        Ok((slider, endpoint))
-    }
-
-    fn system_endpoint(&self, display: &DisplayInfo) -> Result<Option<EndpointVolume>> {
-        let matcher = self.matcher(display);
-        if matcher.is_empty() {
-            return Ok(None);
-        }
-        self.backend.endpoint(&matcher)
-    }
-
-    fn read_mute(
-        &mut self,
-        id: &DisplayId,
-        endpoint: Option<EndpointVolume>,
-    ) -> Result<Option<bool>> {
-        let volume = self
-            .volume
-            .get(id)
-            .copied()
-            .unwrap_or(VolumePath::Unsupported);
-        let (path, muted) = match volume {
-            VolumePath::Unsupported => (MutePath::Unsupported, None),
-            VolumePath::System => (MutePath::System, endpoint.map(|e| e.muted)),
-            VolumePath::Ddc { .. } if self.mute.get(id) == Some(&MutePath::Unsupported) => {
-                (MutePath::Unsupported, None)
-            }
-            VolumePath::Ddc { .. } => match self.backend.get_vcp(id, vcp::MUTE)? {
-                VcpRead::Value(value) => (MutePath::Ddc, Some(value.current == vcp::MUTE_ON)),
-                VcpRead::Unsupported => (MutePath::Unsupported, None),
-            },
-        };
-        self.mute.insert(id.clone(), path);
-        Ok(muted)
     }
 
     /// 回读到的表已不是我们最后一次写的，说明被系统或其它应用改了：放手，按 100% 显示。
@@ -385,21 +264,6 @@ impl Levels {
 }
 
 /// 不少显示器报的最大值不可信：截到 100，报 0 时按 100 算。
-/// 名称包含 `matcher`（不区分大小写）的恰好一个时返回它的下标。
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-pub(crate) fn unique_match<S: AsRef<str>>(names: &[S], matcher: &str) -> Option<usize> {
-    let needle = matcher.to_lowercase();
-    let mut hits = names
-        .iter()
-        .enumerate()
-        .filter(|(_, name)| name.as_ref().to_lowercase().contains(&needle))
-        .map(|(i, _)| i);
-    match (hits.next(), hits.next()) {
-        (Some(i), None) => Some(i),
-        _ => None,
-    }
-}
-
 fn effective_max(max: u16) -> u16 {
     if max == 0 { 100 } else { max.min(100) }
 }
@@ -409,14 +273,8 @@ fn to_percent(current: u16, max: u16) -> u8 {
     ((current * 100 + max / 2) / max) as u8
 }
 
-/// 部分显示器音量写 0 会出问题，`keep_audible` 时非 0 百分比至少写 1。
-fn to_raw(percent: u8, max: u16, keep_audible: bool) -> u16 {
-    let raw = ((u32::from(percent) * u32::from(max) + 50) / 100) as u16;
-    if keep_audible && percent > 0 {
-        raw.max(1)
-    } else {
-        raw
-    }
+fn to_raw(percent: u8, max: u16) -> u16 {
+    ((u32::from(percent) * u32::from(max) + 50) / 100) as u16
 }
 
 fn dim_table(base: &GammaTable, percent: u8, curve: DimCurve) -> GammaTable {
@@ -472,31 +330,22 @@ fn sample(channel: &[f32], t: f32) -> Option<f32> {
     Some(channel[lo] + (channel[hi] - channel[lo]) * frac)
 }
 
-struct Simulated(std::cell::Cell<[u16; 3]>);
-
-impl Simulated {
-    fn index(code: u8) -> Option<usize> {
-        [vcp::BRIGHTNESS, vcp::VOLUME, vcp::MUTE]
-            .iter()
-            .position(|item| *item == code)
-    }
+struct Simulated {
+    brightness: std::cell::Cell<u16>,
+    volume: std::cell::Cell<f32>,
+    muted: std::cell::Cell<bool>,
 }
 
 impl Backend for Simulated {
-    fn get_vcp(&self, _: &DisplayId, code: u8) -> Result<VcpRead> {
-        Ok(match Self::index(code) {
-            Some(index) => VcpRead::Value(vcp::VcpValue {
-                current: self.0.get()[index],
-                max: 100,
-            }),
-            None => VcpRead::Unsupported,
-        })
+    fn get_vcp(&self, _: &DisplayId, _: u8) -> Result<VcpRead> {
+        Ok(VcpRead::Value(vcp::VcpValue {
+            current: self.brightness.get(),
+            max: 100,
+        }))
     }
 
-    fn set_vcp(&self, _: &DisplayId, code: u8, value: u16) -> Result<()> {
-        let mut values = self.0.get();
-        values[Self::index(code).ok_or(Error::Unsupported("模拟 VCP"))?] = value;
-        self.0.set(values);
+    fn set_vcp(&self, _: &DisplayId, _: u8, value: u16) -> Result<()> {
+        self.brightness.set(value);
         Ok(())
     }
 
@@ -509,14 +358,19 @@ impl Backend for Simulated {
     fn dim_curve(&self) -> DimCurve {
         DimCurve::Linear { floor: 0.0 }
     }
-    fn endpoint(&self, _: &str) -> Result<Option<EndpointVolume>> {
-        Ok(None)
+    fn endpoint(&self) -> Result<Option<EndpointVolume>> {
+        Ok(Some(EndpointVolume {
+            level: self.volume.get(),
+            muted: Some(self.muted.get()),
+        }))
     }
-    fn set_endpoint_level(&self, _: &str, _: f32) -> Result<()> {
-        Err(Error::Unsupported("模拟端点"))
+    fn set_endpoint_level(&self, level: f32) -> Result<()> {
+        self.volume.set(level);
+        Ok(())
     }
-    fn set_endpoint_mute(&self, _: &str, _: bool) -> Result<()> {
-        Err(Error::Unsupported("模拟端点"))
+    fn set_endpoint_mute(&self, muted: bool) -> Result<()> {
+        self.muted.set(muted);
+        Ok(())
     }
 }
 
@@ -542,7 +396,7 @@ mod tests {
         gamma_writes: usize,
         reject_gamma: bool,
         endpoint: Option<EndpointVolume>,
-        matchers: Vec<String>,
+        audio_failure: bool,
         endpoint_writes: Vec<String>,
     }
 
@@ -559,7 +413,7 @@ mod tests {
                 gamma_writes: 0,
                 reject_gamma: false,
                 endpoint: None,
-                matchers: Vec::new(),
+                audio_failure: false,
                 endpoint_writes: Vec::new(),
             })))
         }
@@ -573,8 +427,8 @@ mod tests {
             self.0.lock().unwrap()
         }
 
-        fn levels(&self, audio_device: Option<&str>) -> Levels {
-            Levels::with_backend(Box::new(self.clone()), audio_device.map(str::to_owned))
+        fn levels(&self) -> Levels {
+            Levels::with_backend(Box::new(self.clone()))
         }
     }
 
@@ -607,18 +461,20 @@ mod tests {
         fn dim_curve(&self) -> DimCurve {
             DimCurve::Linear { floor: 0.15 }
         }
-        fn endpoint(&self, matcher: &str) -> Result<Option<EndpointVolume>> {
-            let mut s = self.state();
-            s.matchers.push(matcher.to_owned());
+        fn endpoint(&self) -> Result<Option<EndpointVolume>> {
+            let s = self.state();
+            if s.audio_failure {
+                return Err(Error::Levels("系统音量读取失败".into()));
+            }
             Ok(s.endpoint)
         }
-        fn set_endpoint_level(&self, _: &str, level: f32) -> Result<()> {
+        fn set_endpoint_level(&self, level: f32) -> Result<()> {
             self.state()
                 .endpoint_writes
                 .push(format!("level {level:.2}"));
             Ok(())
         }
-        fn set_endpoint_mute(&self, _: &str, muted: bool) -> Result<()> {
+        fn set_endpoint_mute(&self, muted: bool) -> Result<()> {
             self.state().endpoint_writes.push(format!("mute {muted}"));
             Ok(())
         }
@@ -633,13 +489,8 @@ mod tests {
         }
     }
 
-    fn display() -> DisplayInfo {
-        DisplayInfo {
-            id: DisplayId("A".into()),
-            vendor: "HPN".into(),
-            model: "HP D27k".into(),
-            serial: None,
-        }
+    fn display() -> DisplayId {
+        DisplayId("A".into())
     }
 
     fn slider(percent: u8, source: Source) -> Option<Slider> {
@@ -647,74 +498,80 @@ mod tests {
     }
 
     #[test]
-    fn ddc_paths_when_display_supports_everything() {
+    fn default_output_wins_even_when_monitor_reports_audio() {
         let fake = Fake::new()
-            .vcp(vcp::BRIGHTNESS, FakeVcp::Value(62, 100))
-            .vcp(vcp::VOLUME, FakeVcp::Value(30, 100))
-            .vcp(vcp::MUTE, FakeVcp::Value(vcp::MUTE_ON, 2));
-        let view = fake.levels(None).read(&display()).unwrap();
-        assert_eq!(
-            view,
-            LevelsView {
-                brightness: slider(62, Source::Ddc),
-                volume: slider(30, Source::Ddc),
-                muted: Some(true),
-            }
-        );
-    }
-
-    #[test]
-    fn hp_d27k_falls_back_for_volume_only_when_endpoint_exists() {
-        let fake = Fake::new().vcp(vcp::BRIGHTNESS, FakeVcp::Value(59, 100));
-        let view = fake.levels(None).read(&display()).unwrap();
-        assert_eq!(view.brightness, slider(59, Source::Ddc));
-        assert_eq!(view.volume, None);
-        assert_eq!(view.muted, None);
-        assert_eq!(fake.state().matchers, ["HP D27k"]);
-    }
-
-    #[test]
-    fn unsupported_volume_uses_unique_system_endpoint() {
-        let fake = Fake::new().vcp(vcp::BRIGHTNESS, FakeVcp::Value(50, 100));
+            .vcp(vcp::BRIGHTNESS, FakeVcp::Value(64, 100))
+            .vcp(0x62, FakeVcp::Value(27, 100))
+            .vcp(0x8d, FakeVcp::Value(0, 65535));
         fake.state().endpoint = Some(EndpointVolume {
             level: 0.42,
-            muted: true,
+            muted: Some(true),
         });
-        let mut levels = fake.levels(Some("Speakers (HP)"));
-        let view = levels.read(&display()).unwrap();
+        let mut levels = fake.levels();
+        let view = levels.read(&display());
         assert_eq!(view.volume, slider(42, Source::System));
         assert_eq!(view.muted, Some(true));
-        assert_eq!(fake.state().matchers, ["Speakers (HP)"]);
-
         levels.set(&display(), Control::Volume, 70).unwrap();
         levels.set(&display(), Control::Mute, 0).unwrap();
         assert_eq!(fake.state().endpoint_writes, ["level 0.70", "mute false"]);
+        assert_eq!(fake.state().vcp_reads, [vcp::BRIGHTNESS]);
         assert!(fake.state().vcp_writes.is_empty());
     }
 
     #[test]
-    fn mute_unsupported_hides_switch_but_keeps_ddc_volume() {
+    fn broken_monitor_audio_cannot_block_brightness() {
         let fake = Fake::new()
-            .vcp(vcp::BRIGHTNESS, FakeVcp::Value(50, 100))
-            .vcp(vcp::VOLUME, FakeVcp::Value(10, 100));
-        let mut levels = fake.levels(None);
-        let view = levels.read(&display()).unwrap();
-        assert_eq!(view.volume, slider(10, Source::Ddc));
+            .vcp(vcp::BRIGHTNESS, FakeVcp::Value(64, 100))
+            .vcp(0x62, FakeVcp::Fail);
+        let mut levels = fake.levels();
+        assert_eq!(levels.read(&display()).brightness, slider(64, Source::Ddc));
+        levels.set(&display(), Control::Brightness, 60).unwrap();
+        assert_eq!(fake.state().vcp_writes, [(vcp::BRIGHTNESS, 60)]);
+    }
+
+    #[test]
+    fn volume_write_needs_no_ddc() {
+        let fake = Fake::new().vcp(vcp::BRIGHTNESS, FakeVcp::Fail);
+        fake.levels().set(&display(), Control::Volume, 35).unwrap();
+        assert_eq!(fake.state().endpoint_writes, ["level 0.35"]);
+        assert!(fake.state().vcp_reads.is_empty());
+    }
+
+    #[test]
+    fn system_output_is_rechecked_and_mute_is_optional() {
+        let fake = Fake::new();
+        let mut levels = fake.levels();
+        assert_eq!(levels.read(&display()).volume, None);
+        fake.state().endpoint = Some(EndpointVolume {
+            level: 0.7,
+            muted: None,
+        });
+        let view = levels.read(&display());
+        assert_eq!(view.volume, slider(70, Source::System));
         assert_eq!(view.muted, None);
-        assert!(levels.set(&display(), Control::Mute, 1).is_err());
+        fake.state().audio_failure = true;
+        let view = levels.read(&display());
+        assert!(view.volume_error.is_some());
+        assert_eq!(view.brightness, slider(100, Source::Gamma));
     }
 
     #[test]
     fn io_failure_reports_error_without_caching_or_falling_back() {
         let fake = Fake::new().vcp(vcp::BRIGHTNESS, FakeVcp::Fail);
-        let mut levels = fake.levels(None);
-        assert!(levels.read(&display()).is_err());
+        let mut levels = fake.levels();
+        fake.state().endpoint = Some(EndpointVolume {
+            level: 0.3,
+            muted: Some(false),
+        });
+        let view = levels.read(&display());
+        assert!(view.brightness_error.is_some());
+        assert_eq!(view.volume, slider(30, Source::System));
         assert_eq!(fake.state().gamma_writes, 0);
 
         fake.state()
             .vcp
             .insert(vcp::BRIGHTNESS, FakeVcp::Value(40, 100));
-        let view = levels.read(&display()).unwrap();
+        let view = levels.read(&display());
         assert_eq!(view.brightness, slider(40, Source::Ddc));
     }
 
@@ -722,46 +579,31 @@ mod tests {
     fn unsupported_paths_are_cached_until_forget() {
         let fake = Fake::new();
         fake.state().gamma = None;
-        let mut levels = fake.levels(None);
-        let view = levels.read(&display()).unwrap();
+        let mut levels = fake.levels();
+        let view = levels.read(&display());
         assert_eq!(view, LevelsView::default());
-        levels.read(&display()).unwrap();
-        assert_eq!(fake.state().vcp_reads, [vcp::BRIGHTNESS, vcp::VOLUME]);
+        levels.read(&display());
+        assert_eq!(fake.state().vcp_reads, [vcp::BRIGHTNESS]);
 
         levels.forget();
-        levels.read(&display()).unwrap();
-        assert_eq!(fake.state().vcp_reads.len(), 4);
+        levels.read(&display());
+        assert_eq!(fake.state().vcp_reads.len(), 2);
         assert!(levels.set(&display(), Control::Brightness, 50).is_err());
     }
 
     #[test]
     fn ddc_writes_scale_to_reported_max() {
-        let fake = Fake::new()
-            .vcp(vcp::BRIGHTNESS, FakeVcp::Value(25, 50))
-            .vcp(vcp::VOLUME, FakeVcp::Value(0, 100))
-            .vcp(vcp::MUTE, FakeVcp::Value(vcp::MUTE_OFF, 2));
-        let mut levels = fake.levels(None);
-        let view = levels.read(&display()).unwrap();
-        assert_eq!(view.brightness, slider(50, Source::Ddc));
-        assert_eq!(view.muted, Some(false));
-
+        let fake = Fake::new().vcp(vcp::BRIGHTNESS, FakeVcp::Value(25, 50));
+        let mut levels = fake.levels();
+        assert_eq!(levels.read(&display()).brightness, slider(50, Source::Ddc));
         levels.set(&display(), Control::Brightness, 80).unwrap();
-        levels.set(&display(), Control::Volume, 0).unwrap();
-        levels.set(&display(), Control::Mute, 1).unwrap();
-        assert_eq!(
-            fake.state().vcp_writes,
-            [
-                (vcp::BRIGHTNESS, 40),
-                (vcp::VOLUME, 0),
-                (vcp::MUTE, vcp::MUTE_ON)
-            ]
-        );
+        assert_eq!(fake.state().vcp_writes, [(vcp::BRIGHTNESS, 40)]);
     }
 
     #[test]
     fn set_probes_paths_when_not_read_yet() {
         let fake = Fake::new().vcp(vcp::BRIGHTNESS, FakeVcp::Value(10, 100));
-        fake.levels(None)
+        fake.levels()
             .set(&display(), Control::Brightness, 30)
             .unwrap();
         assert_eq!(fake.state().vcp_writes, [(vcp::BRIGHTNESS, 30)]);
@@ -781,16 +623,9 @@ mod tests {
         assert_eq!(to_percent(2, 3), 67);
         assert_eq!(to_percent(500, 100), 100);
         for p in 0..=100 {
-            assert_eq!(to_percent(to_raw(p, 100, false), 100), p);
+            assert_eq!(to_percent(to_raw(p, 100), 100), p);
         }
-        assert_eq!(to_raw(50, 3, false), 2);
-    }
-
-    #[test]
-    fn volume_above_zero_never_writes_zero() {
-        assert_eq!(to_raw(1, 20, false), 0);
-        assert_eq!(to_raw(1, 20, true), 1);
-        assert_eq!(to_raw(0, 20, true), 0);
+        assert_eq!(to_raw(50, 3), 2);
     }
 
     #[test]
@@ -825,16 +660,16 @@ mod tests {
     #[test]
     fn gamma_fallback_dims_and_restores_base() {
         let fake = Fake::new();
-        let mut levels = fake.levels(None);
+        let mut levels = fake.levels();
         assert_eq!(
-            levels.read(&display()).unwrap().brightness,
+            levels.read(&display()).brightness,
             slider(100, Source::Gamma)
         );
 
         levels.set(&display(), Control::Brightness, 40).unwrap();
         assert_eq!(levels.dimmed(), [DisplayId("A".into())]);
         assert_eq!(
-            levels.read(&display()).unwrap().brightness,
+            levels.read(&display()).brightness,
             slider(40, Source::Gamma)
         );
 
@@ -853,12 +688,12 @@ mod tests {
     #[test]
     fn gamma_changed_by_others_reads_as_full_and_is_released() {
         let fake = Fake::new();
-        let mut levels = fake.levels(None);
+        let mut levels = fake.levels();
         levels.set(&display(), Control::Brightness, 30).unwrap();
         fake.state().gamma = Some(identity(4));
 
         assert_eq!(
-            levels.read(&display()).unwrap().brightness,
+            levels.read(&display()).brightness,
             slider(100, Source::Gamma)
         );
         assert!(levels.dimmed().is_empty());
@@ -870,7 +705,7 @@ mod tests {
     #[test]
     fn redimming_after_reset_takes_current_table_as_base() {
         let fake = Fake::new();
-        let mut levels = fake.levels(None);
+        let mut levels = fake.levels();
         levels.set(&display(), Control::Brightness, 30).unwrap();
         let other = dim_table(&identity(4), 90, DimCurve::Linear { floor: 0.0 });
         fake.state().gamma = Some(other.clone());
@@ -883,12 +718,12 @@ mod tests {
     #[test]
     fn rejected_gamma_keeps_previous_state() {
         let fake = Fake::new();
-        let mut levels = fake.levels(None);
+        let mut levels = fake.levels();
         levels.set(&display(), Control::Brightness, 30).unwrap();
         fake.state().reject_gamma = true;
         assert!(levels.set(&display(), Control::Brightness, 10).is_err());
         assert_eq!(
-            levels.read(&display()).unwrap().brightness,
+            levels.read(&display()).brightness,
             slider(30, Source::Gamma)
         );
     }
@@ -896,24 +731,11 @@ mod tests {
     #[test]
     fn restore_all_returns_every_dimmed_display() {
         let fake = Fake::new();
-        let mut levels = fake.levels(None);
+        let mut levels = fake.levels();
         levels.set(&display(), Control::Brightness, 10).unwrap();
         levels.restore_all();
         assert_eq!(fake.state().gamma, Some(identity(4)));
         assert!(levels.dimmed().is_empty());
-    }
-
-    #[test]
-    fn endpoint_must_match_exactly_one_name() {
-        let names = [
-            "Speakers (Realtek(R) Audio)",
-            "HP D27k (NVIDIA High Definition Audio)",
-            "Headphones (USB Audio)",
-        ];
-        assert_eq!(unique_match(&names, "hp d27k"), Some(1));
-        assert_eq!(unique_match(&names, "Audio"), None);
-        assert_eq!(unique_match(&names, "DELL U2723QE"), None);
-        assert_eq!(unique_match::<&str>(&[], "HP"), None);
     }
 
     #[test]

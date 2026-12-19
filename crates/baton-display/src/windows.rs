@@ -8,7 +8,6 @@ use windows::Win32::Devices::Display::{
     GetPhysicalMonitorsFromHMONITOR, GetVCPFeatureAndVCPFeatureReply, PHYSICAL_MONITOR,
     SetVCPFeature,
 };
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{ERROR_SUCCESS, GetLastError, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateDCW, DEVMODEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, DeleteDC, ENUM_CURRENT_SETTINGS,
@@ -16,11 +15,9 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITORINFOEXW,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{
-    DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
-};
+use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, STGM_READ,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
 use windows::Win32::UI::ColorSystem::{GetDeviceGammaRamp, SetDeviceGammaRamp};
@@ -30,7 +27,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
-use crate::levels::{self, Backend, DimCurve, EndpointVolume, GammaTable};
+use crate::levels::{Backend, DimCurve, EndpointVolume, GammaTable};
 use crate::vcp::{self, VcpRead, VcpValue};
 use crate::{ScreenMode, edid, retry};
 
@@ -163,30 +160,28 @@ impl Backend for WinLevels {
         DimCurve::PeakPinned
     }
 
-    fn endpoint(&self, matcher: &str) -> Result<Option<EndpointVolume>> {
+    fn endpoint(&self) -> Result<Option<EndpointVolume>> {
         let _com = Com::init();
-        let Some(volume) = find_endpoint(matcher)? else {
-            return Ok(None);
-        };
+        let volume = default_endpoint()?;
         // SAFETY: `volume` 是刚激活的有效接口。
         let (level, muted) = unsafe { (volume.GetMasterVolumeLevelScalar(), volume.GetMute()) };
         Ok(Some(EndpointVolume {
             level: level.map_err(|e| audio_error("读取音量", e))?,
-            muted: muted.map_err(|e| audio_error("读取静音", e))?.as_bool(),
+            muted: muted.ok().map(|m| m.as_bool()),
         }))
     }
 
-    fn set_endpoint_level(&self, matcher: &str, level: f32) -> Result<()> {
+    fn set_endpoint_level(&self, level: f32) -> Result<()> {
         let _com = Com::init();
-        let volume = find_endpoint(matcher)?.ok_or_else(missing_endpoint)?;
+        let volume = default_endpoint()?;
         // SAFETY: `volume` 是刚激活的有效接口；事件上下文传空表示不区分来源。
         unsafe { volume.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null()) }
             .map_err(|e| audio_error("设置音量", e))
     }
 
-    fn set_endpoint_mute(&self, matcher: &str, muted: bool) -> Result<()> {
+    fn set_endpoint_mute(&self, muted: bool) -> Result<()> {
         let _com = Com::init();
-        let volume = find_endpoint(matcher)?.ok_or_else(missing_endpoint)?;
+        let volume = default_endpoint()?;
         // SAFETY: 同上。
         unsafe { volume.SetMute(muted, std::ptr::null()) }.map_err(|e| audio_error("设置静音", e))
     }
@@ -273,48 +268,18 @@ impl Drop for Com {
     }
 }
 
-/// 名称包含 `matcher`（不区分大小写）的活动输出端点；零个或多个时为 `None`。
-fn find_endpoint(matcher: &str) -> Result<Option<IAudioEndpointVolume>> {
-    // SAFETY: 以下均为 COM 调用，接口在本函数内有效；调用方已初始化 COM。
+fn default_endpoint() -> Result<IAudioEndpointVolume> {
+    // SAFETY: 调用方持有 Com，端点接口在退出 COM 套间之前释放。
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 .map_err(|e| audio_error("打开音频设备列表", e))?;
-        let devices = enumerator
-            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-            .map_err(|e| audio_error("列出音频设备", e))?;
-        let count = devices
-            .GetCount()
-            .map_err(|e| audio_error("列出音频设备", e))?;
-        let mut names = Vec::new();
-        let mut endpoints = Vec::new();
-        for i in 0..count {
-            let Ok(device) = devices.Item(i) else {
-                continue;
-            };
-            let Ok(name) = device
-                .OpenPropertyStore(STGM_READ)
-                .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
-            else {
-                continue;
-            };
-            names.push(name.to_string());
-            endpoints.push(device);
-        }
-        let Some(device) = levels::unique_match(&names, matcher).and_then(|i| endpoints.get(i))
-        else {
-            log::info!("名称包含「{matcher}」的音频输出设备不是恰好一个：{names:?}");
-            return Ok(None);
-        };
-        device
+        enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(|e| audio_error("获取默认音频输出", e))?
             .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
-            .map(Some)
-            .map_err(|e| audio_error("打开端点音量", e))
+            .map_err(|e| audio_error("打开系统音量", e))
     }
-}
-
-fn missing_endpoint() -> Error {
-    Error::Levels("找不到这台显示器的音频设备".into())
 }
 
 fn audio_error(what: &str, e: windows::core::Error) -> Error {

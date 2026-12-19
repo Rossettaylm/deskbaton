@@ -458,18 +458,18 @@ button { font: inherit; color: inherit; }
   color: var(--mute);
 }
 
-.level .mute { grid-column: 5; min-height: 22px; padding: 0 8px; font-size: 10.5px; }
+.level .mute { grid-column: 5; min-width: 52px; min-height: 22px; padding: 0 8px; font-size: 10.5px; }
 
 .level input[type="range"] {
   --fill: 0%;
   width: 100%;
   min-width: 0;
-  height: 4px;
+  height: 22px;
   margin: 0;
   appearance: none;
   -webkit-appearance: none;
   border-radius: 2px;
-  background: linear-gradient(to right, var(--ink) var(--fill), var(--bezel) var(--fill));
+  background: linear-gradient(to right, var(--ink) var(--fill), var(--bezel) var(--fill)) center / 100% 4px no-repeat;
   cursor: pointer;
 }
 

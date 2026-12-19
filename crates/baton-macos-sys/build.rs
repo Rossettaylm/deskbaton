@@ -5,6 +5,7 @@ fn main() {
     }
     cc::Build::new()
         .file("native/app.m")
+        .file("native/audio.m")
         .file("native/ddc.m")
         .file("native/gamma.m")
         .file("native/power.m")
@@ -18,6 +19,7 @@ fn main() {
     for framework in [
         "AppKit",
         "IOKit",
+        "CoreAudio",
         "CoreFoundation",
         "CoreGraphics",
         "Foundation",

@@ -40,6 +40,11 @@ typedef struct {
 /* display_index 同 deskbaton_ddc_list；显示器不在 CoreGraphics 的在线列表中时返回 NOT_FOUND。 */
 int32_t deskbaton_screen_mode(uint32_t display_index, deskbaton_screen_mode_info *out);
 
+/* 默认输出设备。level 为 0–1，读取 muted 时 -1 表示不支持静音。 */
+int32_t deskbaton_audio_get(float *level, int32_t *muted);
+int32_t deskbaton_audio_set_level(float level);
+int32_t deskbaton_audio_set_mute(uint32_t muted);
+
 /* 软件调光。gamma 表三个通道等长，取值 0–1；display_index 同 deskbaton_ddc_list。
  * get 最多写入 capacity 项，返回实际项数。 */
 int32_t deskbaton_gamma_get(uint32_t display_index, float *red, float *green, float *blue,

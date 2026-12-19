@@ -114,7 +114,7 @@
 - 亮度与声音（[设计](docs/superpowers/specs/2026-10-27-display-levels-design.md)，[调研](docs/research/2026-10-27-brightness-volume-landscape.md)），按顺序推进：
   - [x] `baton-display`：通用 Get / Set VCP 与「不支持」判定；`levels.rs` 路径选择、换算、假后端单测
   - [x] 软件调光：macOS `native/gamma.m`、Windows `SetDeviceGammaRamp`；`state.toml` 的 `dimmed_displays`，退出与启动时复原
-  - [x] Windows 端点音量：`display.audio_device` 配置、按名称匹配端点、`IAudioEndpointVolume`
+  - [x] macOS / Windows 跟随系统默认输出调音量和静音，Mac 写亮度后回读确认，亮度和音量独立报错
   - [x] 面板：`read_levels` / `set_level` 与写入合并；「显示器」分页「亮度与声音」卡片
   - [ ] 🔧 设计验收清单第 1–6 项
 - [x] Windows 任务栏浮层 + 共享主题 token（[设计](docs/superpowers/specs/2026-10-18-panel-platform-chrome-design.md)）

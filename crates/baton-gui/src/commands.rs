@@ -25,10 +25,8 @@ const SCREEN_RETRY_AFTER: Duration = Duration::from_millis(800);
 pub struct Panel {
     /// 同一时间只允许一个 I2C 事务。
     ddc: Mutex<Box<dyn DisplayControl>>,
-    /// 总在 `ddc` 之后加锁。
+    /// 需要两把锁时先锁 `ddc`。
     levels: Mutex<Levels>,
-    /// 拖动滑条时排队的最新值；拿到 `ddc` 锁后才取出，被后来的值覆盖的不再下发。
-    pending: Mutex<HashMap<(String, LevelControl), u8>>,
     display: DisplayConfig,
     config_error: Option<String>,
     screens: Mutex<HashMap<String, ScreenMode>>,
@@ -48,16 +46,12 @@ impl Panel {
             Some(monitor) => (Box::new(monitor), Levels::simulated()),
             None => {
                 restore_leftover_dimming();
-                (
-                    baton_display::platform_display(),
-                    Levels::new(display.audio_device.clone()),
-                )
+                (baton_display::platform_display(), Levels::default())
             }
         };
         Arc::new(Self {
             ddc: Mutex::new(ddc),
             levels: Mutex::new(levels),
-            pending: Mutex::new(HashMap::new()),
             display,
             config_error,
             screens: Mutex::new(HashMap::new()),
@@ -133,34 +127,20 @@ impl Panel {
 
     fn read_levels(&self, id: &str, fresh: bool) -> Result<LevelsCard> {
         let ddc = self.ddc.lock().unwrap_or_else(PoisonError::into_inner);
-        let info = find_display(&**ddc, id)?;
+        let id = find_display(&**ddc, id)?.id;
         let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
         if fresh {
             levels.forget();
         }
-        tracking_dimmed(&mut levels, |l| l.read(&info)).map(view::levels_card)
+        tracking_dimmed(&mut levels, |l| Ok(l.read(&id))).map(view::levels_card)
     }
 
-    /// 返回 `false`：排队期间被更新的值覆盖，这次没有下发。
-    fn set_level(&self, id: String, control: LevelControl, value: u8) -> Result<bool> {
-        let key = (id, control);
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), value);
-        let ddc = self.ddc.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(value) = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key)
-        else {
-            return Ok(false);
-        };
-        let info = find_display(&**ddc, &key.0)?;
+    fn set_level(&self, id: String, control: LevelControl, value: u8) -> Result<()> {
+        let id = DisplayId(id);
+        let _ddc = matches!(control, LevelControl::Brightness)
+            .then(|| self.ddc.lock().unwrap_or_else(PoisonError::into_inner));
         let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
-        tracking_dimmed(&mut levels, |l| l.set(&info, control.into(), value))?;
-        Ok(true)
+        tracking_dimmed(&mut levels, |l| l.set(&id, control.into(), value))
     }
 
     /// 面板退出时复原本进程的软件调光。
@@ -355,14 +335,14 @@ pub async fn read_levels(
     blocking(move || panel.read_levels(&id, fresh)).await
 }
 
-/// 亮度、音量为 0–100，静音为 0 / 1。返回这次是否真的下发。
+/// 亮度、音量为 0–100，静音为 0 / 1。
 #[tauri::command]
 pub async fn set_level(
     panel: State<'_, Arc<Panel>>,
     id: String,
     control: LevelControl,
     value: u8,
-) -> std::result::Result<bool, String> {
+) -> std::result::Result<(), String> {
     let panel = Arc::clone(&panel);
     blocking(move || panel.set_level(id, control, value)).await
 }

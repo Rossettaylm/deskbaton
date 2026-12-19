@@ -107,7 +107,7 @@ pub struct DisplayConfig {
     /// 显示器面板上的输入源按钮。编码因显示器而异，默认值只是 MCCS 常见值。
     #[serde(default = "default_display_inputs")]
     pub inputs: Vec<InputPreset>,
-    /// Windows 上 DDC 调不了音量时，按这个子串找显示器的音频输出设备；不写时用 EDID 型号。
+    /// 兼容旧配置。音量始终跟随系统默认输出。
     #[serde(default)]
     pub audio_device: Option<String>,
 }

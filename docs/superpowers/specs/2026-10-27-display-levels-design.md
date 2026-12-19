@@ -6,31 +6,13 @@
 
 ## 1. 目标
 
-画面在本机时，用户可以在面板里调当前显示器的亮度、音量，开关静音。优先经 DDC 调显示器本身；显示器明确不支持时，亮度改用软件调光，音量在 Windows 上改调系统音量。
+画面在本机时，面板调节选中显示器的亮度，以及本机系统默认播放设备的主音量和静音。切换显示器不会改变音量的控制目标。
 
 ## 2. 范围
 
-**做**
-
-- 当前选中显示器的亮度滑条、音量滑条、静音开关
-- 控制路径：
-
-  | 项目 | 首选 | 兜底 | 都不行 |
-  |---|---|---|---|
-  | 亮度 | DDC `0x10` | 软件调光（gamma） | 显示「这台显示器不支持调亮度」 |
-  | 音量 | DDC `0x62` | Windows 系统音量 | 显示「这台显示器不支持调音量」 |
-  | 静音 | DDC `0x8D` | 随音量走系统音量的静音 | 不显示静音开关 |
-
-- macOS 与 Windows 用同一套面板代码
-
-**不做**
-
-- macOS 系统音量：显示器的 DP / HDMI 音频设备在 macOS 上没有音量和静音属性（调研第 3 节实测），要调只能装虚拟声卡
-- 热键、系统媒体键
-- 对比度和其它 VCP
-- DDC 亮度到底后再叠加 gamma 继续调暗（MonitorControl 的「组合亮度」）
-- 遮罩窗口调光
-- 经网络调对端显示器
+- macOS 与 Windows 共用面板。亮度优先使用 DDC 0x10，明确不支持才使用软件调光。
+- 音量与静音只走系统默认输出，不探测或写入显示器的 0x62 / 0x8D，不安装虚拟声卡。
+- 不涉及媒体键、对比度、遮罩调光、组合亮度或网络远控。
 
 ## 3. 不变量
 
@@ -51,8 +33,9 @@ crates/
     src/levels.rs       Levels 状态、路径选择、百分比换算（纯逻辑，用假后端单测）
     src/macos.rs        Get / Set VCP 通用化；gamma 经 baton-macos-sys
     src/windows.rs      Get / Set VCP 通用化；gamma（SetDeviceGammaRamp）；端点音量
-    src/mccs.rs         新增 VCP 常量
+    src/vcp.rs          输入源和亮度 VCP 常量
   baton-macos-sys/
+    native/audio.m      默认输出主音量与静音
     native/gamma.m      CGGetDisplayTransferByTable / CGSetDisplayTransferByTable / CGDisplayRestoreColorSyncSettings
   baton-core/
     src/config.rs       display.audio_device
@@ -68,49 +51,14 @@ crates/
 
 ### 5.1 公开 API
 
-```rust
-pub enum Source { Ddc, Gamma, System }
+`Levels::default()` 创建平台后端，`Levels::simulated()` 在联调模式下隔离真实设备。`read` 返回亮度、音量滑条和可选静音状态，各行独立报告错误。只有亮度按显示器缓存路径，`forget` 清空路径判定，保留 gamma 基准表。
 
-pub struct Slider { pub percent: u8, pub source: Source }
+`set` 接收亮度或音量百分比、静音 0 / 1。设置亮度只探测亮度路径，设置音量和静音不探测 DDC。
 
-pub struct LevelsView {
-    pub brightness: Option<Slider>, // None：DDC 不支持，且读不到这台显示器的 gamma 表
-    pub volume: Option<Slider>,     // None：显示「不支持调音量」
-    pub muted: Option<bool>,        // None：不显示静音开关
-}
+### 5.2 DDC 亮度
 
-pub enum Control { Brightness, Volume, Mute }
-
-/// 面板进程内唯一一份，持有路径判定缓存和 gamma 基准表。调用方负责串行化（复用面板的 DDC 锁）。
-pub struct Levels { /* ... */ }
-
-impl Levels {
-    pub fn new(audio_device: Option<String>) -> Self;
-    pub fn read(&mut self, display: &DisplayInfo) -> Result<LevelsView>;
-    /// Mute 时 value 为 0 / 1。
-    pub fn set(&mut self, display: &DisplayInfo, control: Control, value: u8) -> Result<()>;
-    /// 「⋯ → 刷新」时调用，下次 read 重新判定路径。
-    pub fn forget(&mut self);
-    /// 复原本进程调过的所有 gamma。
-    pub fn restore_all(&mut self);
-}
-
-/// 启动时复原上次残留的软件调光。
-pub fn restore_dimmed(displays: &[DisplayId]);
-```
-
-平台差异集中在 `levels.rs` 内部的后端 trait：读写 VCP、读写 gamma、读写端点音量。单测用假后端。
-
-### 5.2 DDC
-
-- **报文**：沿用 `mccs.rs`，新增 `VCP_BRIGHTNESS = 0x10`、`VCP_VOLUME = 0x62`、`VCP_MUTE = 0x8D`。macOS 的 `get_input` 里那段收发逻辑抽成通用的 `get_vcp(index, code) -> VcpRead`；Windows 同理。
-- **判定「不支持」**：
-  - macOS：回包结果码（第 4 字节）非 0。
-  - Windows：`GetVCPFeatureAndVCPFeatureReply` 失败，且错误码为 `ERROR_GRAPHICS_DDCCI_VCP_NOT_SUPPORTED`（`0xC0262584`）。
-  - 判定为不支持时直接返回，不走 `retry`。
-- **换算**：最大值取 `min(回包最大值, 100)`，回包最大值为 0 时按 100 算。百分比和原始值互转时四舍五入。音量只要大于 0%，至少写 1；0% 时写 0（调研第 1 节）。
-- **静音**：`1` 表示静音，`2` 表示取消静音。读到其它值按未静音处理。
-- **路径缓存**：每台显示器的每一项，第一次 `read` 时判定，结果缓存在 `Levels` 里，直到 `forget`。
+- macOS 按回包结果码判断不支持，Windows 按 `ERROR_GRAPHICS_DDCCI_VCP_NOT_SUPPORTED` 判断。百分比换算四舍五入，最大值截到 100，报 0 时按 100 算。
+- Mac 写入后留出显示器处理时间，再回读亮度。回读失败或数值不符时有限重试，仍不生效时向面板报错，不改用 gamma。输入源切换沿用原写入流程。
 
 ### 5.3 软件调光（gamma）
 
@@ -135,40 +83,22 @@ pub fn restore_dimmed(displays: &[DisplayId]);
 
 ### 5.4 残留恢复
 
-- `state.toml` 新增 `dimmed_displays: Vec<String>`（默认空），记录当前调暗中的 `DisplayId`。调到低于 100% 时加入，复原时移除。
+- `state.toml` 新增 ``dimmed_displays`: Vec<String>`（默认空），记录当前调暗中的 `DisplayId`。调到低于 100% 时加入，复原时移除。
 - **正常退出**：`RunEvent::Exit` 时调 `restore_all`，然后清空 `dimmed_displays`。
 - **启动**：`dimmed_displays` 非空时调 `restore_dimmed`，然后清空。
   - macOS 调一次 `CGDisplayRestoreColorSyncSettings`，复原所有显示器。只在有残留时才调，以免平时冲掉 f.lux 的设置。
   - Windows 对记录里的每个 `DISPLAYn` 写恒等表。之后系统的校准加载器可能会再改，不影响。
 
-### 5.5 Windows 系统音量
+### 5.5 系统音量
 
-只在 DDC 音量明确不支持时使用。
-
-- **找端点**：
-  - 用 `IMMDeviceEnumerator::EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)` 列出端点，读 `PKEY_Device_FriendlyName`。
-  - 名称包含匹配串（不区分大小写）的端点，就是这台显示器的音频。匹配串取配置 `display.audio_device`，没配置时取 EDID 型号（`DisplayInfo.model`）。
-  - 恰好一个匹配才用；零个或多个时按不支持处理，并记日志。
-- **读写**：`IAudioEndpointVolume::GetMasterVolumeLevelScalar` / `SetMasterVolumeLevelScalar`，静音用 `GetMute` / `SetMute`。
-- **COM**：在阻塞线程上 `CoInitializeEx(COINIT_MULTITHREADED)`，用完 `CoUninitialize`。
-- 端点名称的实际格式未验证，列入验收清单。
+- 每次操作重新获取本机默认输出。macOS 通过 Core Audio 的 `kAudioHardwarePropertyDefaultOutputDevice` 选择设备，读取可写的主音量或虚拟主音量和独立的静音属性。固定音量的 DP / HDMI 输出不提供滑条。
+- Windows 使用 `GetDefaultAudioEndpoint(eRender, eConsole)` 和 `IAudioEndpointVolume` 读写主音量标量与静音。沿用阻塞线程的 COM 生命周期。
+- 音量用 0–1 标量和 0–100 百分比换算。调音量不主动改变静音状态。
 
 ### 5.6 Tauri 命令与写入合并
 
-```rust
-/// fresh：先 forget，重新判定路径（「⋯ → 刷新」）。
-#[tauri::command]
-async fn read_levels(id: String, fresh: bool) -> Result<LevelsView, String>;
-
-/// 返回这次是否真的下发。
-#[tauri::command]
-async fn set_level(id: String, control: Control, value: u8) -> Result<bool, String>;
-```
-
-- 两个命令都在 `spawn_blocking` 里执行，并先拿面板现有的 DDC 锁。`Levels` 放在 `Panel` 里。
-- **写入合并**：`set_level` 先把值写进 `pending[(id, control)]`，再去拿锁；拿到锁后取出最新值写入。如果已经被别的调用取走，返回 `false`。这样拖动时排队的旧值不会写到显示器上；前端只把返回 `true` 的值记为「上次成功的值」。
-- `read` 与 `set` 前后调暗的显示器有变化时，立即写回 `dimmed_displays`。
-- `list_displays` 不读亮度和音量，保证主视图的刷新时长不变。
+- `read_levels` 和 `set_level` 在阻塞线程中串行访问后端。前端同一滑条只允许一次在途写入，期间只保留最新值，松手确保最终值送达。拖动开始前发起的读取不得覆盖新值。
+- 调暗的显示器有变化时立即写回 `dimmed_displays`。`list_displays` 不读亮度和音量。
 
 ## 6. 界面
 
@@ -176,53 +106,33 @@ async fn set_level(id: String, control: Control, value: u8) -> Result<bool, Stri
 ├──────────────────────────────────┤
 │ 亮度与声音                         │
 │ 亮度  [━━━━━━━━●──────]  62  DDC  │
-│ 音量  [━━━●───────────]  30  DDC  │  [静音]
+│ 音量  [━━━●───────────]  30  系统音量  │  [静音]
 ├──────────────────────────────────┤
 ```
 
 - **加载**：主视图渲染完成后，前端对当前选中的显示器调用 `read_levels`，读取期间卡片显示「正在读取…」。切换显示器、交棒状态落定刷新、「⋯ → 刷新」时重读；「⋯ → 刷新」还会先 `forget`。
 - **来源标注**：每行右侧用等宽小字标出来源：`DDC` / `软件调光` / `系统音量`。
-- **不支持**：音量不支持时，这一行换成「这台显示器不支持调音量」；静音为 `None` 时不显示静音开关。亮度为 `None` 时，这一行换成「这台显示器不支持调亮度」。`read_levels` 本身失败（I/O 错误等）时，卡片显示错误原因，滑条不可用。
+- **不支持或读取失败**：只在对应行显示原因。系统输出不支持静音时隐藏静音开关。
 - **画面不在本机**：卡片置灰，只显示一行「画面不在本机，无法调节」，不调 `read_levels`。
-- **拖动**：滑条拖动期间最多每 100 ms 发一次 `set_level`，松手时一定再发一次。失败时滑条退回上次成功的值，状态行显示原因。
-- **样式**：沿用 7.1 节的色彩 token。滑条轨道用 `--bezel`，已填充部分和滑块用 `--ink`；`--signal` 仍然只用于当前信号相关的元素，不用在滑条上。静音开关用 `.btn ghost`，静音中改为 `.btn`。
+- **拖动**：滑条拖动期间最多每 100 ms 发一次 `set_level`，松手时确保最终值写入。失败时滑条退回上次成功的值，状态行显示原因。
+- **样式**：沿用 7.1 节的色彩 token。滑条轨道用 `--bezel`，已填充部分和滑块用 `--ink`；`--signal` 仍然只用于当前信号相关的元素，不用在滑条上。静音开关显示「静音」，静音中改为「已静音」，点击可取消静音。保持按钮宽度不变，避免滑条移动。
 
 ## 7. 配置
 
-`[display]` 新增一项，有默认值，旧配置文件不用改：
-
-```toml
-[display]
-# Windows 按这个子串找显示器的音频端点；不写时用 EDID 型号
-# audio_device = "HP D27k"
-```
+保留解析旧配置 `display.audio_device`，不再按名称筛选设备。
 
 ## 8. 测试
 
-**单测**（`levels.rs` 的假后端、`baton-core` 配置与状态）
-
-- 路径选择：
-  - DDC 正常时用 DDC。
-  - 明确不支持时亮度改 gamma、音量改系统音量。
-  - I/O 失败只报错，不切换路径，也不缓存。
-  - 系统音量找不到唯一端点时，音量为 `None`。
-  - 静音的三种来源。
-- 换算：最大值截到 100、最大值为 0、音量大于 0% 时至少写 1、四舍五入往返。
-- gamma：
-  - 系数映射（macOS 下限 15%、Windows 曲线）。
-  - 回读到的表与最后一次写入不符时显示 100%，并丢掉基准表。
-  - 设回 100% 时写回基准表。
-- `dimmed_displays`：加入、移除、启动时复原后清空。
-- 配置：`display.audio_device` 的缺省值、自定义值、未知字段报错。
+单测覆盖亮度路径与换算、写入确认、gamma 恢复、默认音频输出变化、独立读写和失败隔离。保留旧配置解析与状态清理测试。
 
 **硬件验收清单**（手动）
 
-1. Mac mini + HP D27k：亮度显示为 `DDC`，拖动时显示器亮度跟着变，面板关掉再开，数值一致；音量一行显示「不支持调音量」，没有静音开关。
+1. Mac + P275MV / HP D27k：亮度显示为 DDC，连续拖动后屏幕亮度跟随变化，重新打开面板时读数与 OSD 一致。内置扬声器的音量和静音与控制中心一致。
 2. 交棒到对端后，本机面板的卡片置灰、提示画面不在本机；切回后数值正确。
 3. 找一台不支持 DDC 亮度的显示器（或在显示器 OSD 里关掉 DDC/CI）：亮度显示为 `软件调光`，0% 时屏幕明显变暗但仍可读；退出面板后亮度复原；强制结束进程后重新启动，亮度复原。
 4. Windows：重复第 1–3 项；HDR 开着时软件调光报错，不卡死。
-5. Windows + 支持 DDC 音量的显示器：音量显示为 `DDC`，静音开关生效。
-6. Windows + 不支持 DDC 音量、但经 HDMI / DP 出声的显示器：音量显示为 `系统音量`，与系统托盘里的音量一致；端点名称记录到调研文档；名称匹配不到时，配置 `audio_device` 后生效。
+5. Windows：显示器即使支持 DDC 音量，面板仍调节系统托盘中的音量和静音，默认输出为耳机或扬声器时同样生效。
+6. 两端切换默认输出后刷新面板，数值跟随新设备。Mac 固定音量输出提示不可调，亮度仍可用。
 
 ## 9. 风险
 
@@ -231,5 +141,4 @@ async fn set_level(id: String, control: Control, value: u8) -> Result<bool, Stri
 | gamma 与 f.lux、夜览、校准工具冲突 | 只在 DDC 不支持时用；发现被改就显示 100% 并放手，不和别人抢 |
 | Windows 静默拒绝过暗的表 | 采用 twinkle-tray 的曲线和下限，写后回读校验 |
 | 异常退出后屏幕一直偏暗 | 用 `dimmed_displays` 标记，下次启动复原 |
-| 显示器端点名称和 EDID 型号不一致 | 提供 `display.audio_device` 覆盖；验收时记录实际名称 |
 | 部分显示器把 VCP 不支持报成 I/O 失败 | 不会误切兜底，只显示错误；遇到实例时按型号另行处理 |

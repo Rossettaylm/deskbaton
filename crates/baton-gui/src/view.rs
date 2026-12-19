@@ -312,7 +312,9 @@ fn screen_view(mode: ScreenMode) -> ScreenView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LevelsCard {
     pub brightness: Option<SliderView>,
+    pub brightness_error: Option<String>,
     pub volume: Option<SliderView>,
+    pub volume_error: Option<String>,
     pub muted: Option<bool>,
 }
 
@@ -334,7 +336,9 @@ pub fn levels_card(view: LevelsView) -> LevelsCard {
     };
     LevelsCard {
         brightness: view.brightness.map(slider),
+        brightness_error: view.brightness_error,
         volume: view.volume.map(slider),
+        volume_error: view.volume_error,
         muted: view.muted,
     }
 }
@@ -706,6 +710,7 @@ mod tests {
                 source: Source::System,
             }),
             muted: Some(true),
+            ..LevelsView::default()
         });
         assert_eq!(
             card.brightness,

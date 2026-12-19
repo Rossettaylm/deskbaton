@@ -32,7 +32,8 @@
  *             summary: OfferSummary, done_bytes: number, location: string | null, seen: boolean,
  *             can_retry: boolean, reveal: string | null }} FileSession
  * @typedef {{ percent: number, source: string }} SliderView
- * @typedef {{ brightness: SliderView | null, volume: SliderView | null, muted: boolean | null }} LevelsCard
+ * @typedef {{ brightness: SliderView | null, volume: SliderView | null,
+ *             brightness_error: string | null, volume_error: string | null, muted: boolean | null }} LevelsCard
  * @typedef {"brightness" | "volume"} SliderControl
  * @typedef {{ name: string, platform: Platform | null, online: boolean }} SendTarget
  * @typedef {{ count: number, names: string[], targets: SendTarget[] }} PendingSend
@@ -122,6 +123,7 @@ const state = {
     error: null,
     /** @type {SliderControl | null} 拖动中不重建滑条，也不用读到的值覆盖 */
     dragging: null,
+    writing: 0,
     seq: 0,
   },
 };
@@ -161,7 +163,7 @@ function remoteHolder(d) {
   return d.computers?.find((c) => c.active && !c.local) ?? null;
 }
 
-/** @param {boolean} [fresh] 重新判定亮度、音量走哪条路径 */
+/** @param {boolean} [fresh] 重新探测亮度路径 */
 async function refresh(fresh = false) {
   state.loading = true;
   render();
@@ -191,11 +193,13 @@ async function refresh(fresh = false) {
 async function loadLevels(fresh = false) {
   const lv = state.levels;
   const d = selected();
-  if (lv.dragging) return;
-  if (lv.id !== (d?.id ?? null)) {
+  if (lv.id !== (d?.id ?? null) || d?.current_input == null) {
     lv.id = d?.id ?? null;
     lv.card = null;
     lv.error = null;
+    lv.dragging = null;
+  } else if (lv.dragging || lv.writing) {
+    return;
   }
   const seq = ++lv.seq;
   if (!d || d.current_input == null) return;
@@ -217,14 +221,19 @@ async function loadLevels(fresh = false) {
  * @param {string} id
  * @param {SliderControl | "mute"} control
  * @param {number} value
- * @returns {Promise<boolean>} 是否真的写到了显示器；被后来的值覆盖时为 false
+ * @returns {Promise<void>}
  */
 async function setLevel(id, control, value) {
+  const lv = state.levels;
+  lv.seq++;
+  lv.writing++;
   try {
-    return await invoke("set_level", { id, control, value });
+    await invoke("set_level", { id, control, value });
   } catch (e) {
     state.notice = { tone: "err", text: String(e) };
     throw e;
+  } finally {
+    lv.writing--;
   }
 }
 
@@ -1259,7 +1268,7 @@ function renderLevels(d) {
   const card = $("levels");
   card.hidden = !d;
   const lv = state.levels;
-  if (!d || lv.dragging) return;
+  if (!d || ((lv.dragging || lv.writing) && lv.id === d.id && d.current_input != null)) return;
   const away = d.current_input == null;
   card.classList.toggle("off", away);
   const rows = $("level-rows");
@@ -1272,8 +1281,8 @@ function renderLevels(d) {
     rows.replaceChildren(h("div", { class: "empty" }, "正在读取…"));
   } else {
     rows.replaceChildren(
-      levelRow(d.id, ready, "brightness", "亮度", "这台显示器不支持调亮度"),
-      levelRow(d.id, ready, "volume", "音量", "这台显示器不支持调音量"),
+      levelRow(d.id, ready, "brightness", "亮度", ready.brightness_error ?? "这台显示器不支持调亮度"),
+      levelRow(d.id, ready, "volume", "音量", ready.volume_error ?? "系统默认输出不支持调节音量"),
     );
   }
 }
@@ -1302,18 +1311,33 @@ function levelRow(id, card, control, label, unsupported) {
   paint();
   let sentAt = 0;
   let timer = 0;
-  const send = () => {
+  let sending = false;
+  /** @type {number | null} */
+  let queued = null;
+  // 一次只发一个请求，避免阻塞线程的执行顺序把松手值覆盖。
+  const send = async () => {
     clearTimeout(timer);
     timer = 0;
-    sentAt = Date.now();
-    const percent = Number(input.value);
-    setLevel(id, control, percent)
-      .then((applied) => {
-        if (applied && state.levels.card === card) slider.percent = percent;
-      })
-      .catch(() => {
-        if (!state.levels.dragging) render();
-      });
+    queued = Number(input.value);
+    if (sending) return;
+    sending = true;
+    while (queued != null && state.levels.card === card) {
+      const percent = queued;
+      queued = null;
+      sentAt = Date.now();
+      try {
+        await setLevel(id, control, percent);
+        slider.percent = percent;
+        if (queued === percent) queued = null;
+      } catch {
+        if (state.levels.dragging !== control && queued == null) {
+          input.value = String(slider.percent);
+          paint();
+          render();
+        }
+      }
+    }
+    sending = false;
   };
   input.addEventListener("input", () => {
     state.levels.dragging = control;
@@ -1340,23 +1364,29 @@ function levelRow(id, card, control, label, unsupported) {
 /** @param {string} id @param {LevelsCard} card */
 function muteButton(id, card) {
   const muted = !!card.muted;
-  return h(
+  const button = /** @type {HTMLButtonElement} */ (h(
     "button",
     {
       type: "button",
       class: muted ? "btn mute" : "btn ghost mute",
+      "aria-label": "静音",
       "aria-pressed": String(muted),
-      onclick: async () => {
-        try {
-          if (await setLevel(id, "mute", muted ? 0 : 1)) card.muted = !muted;
-        } catch {
-          /* 原因已写进状态行 */
-        }
-        render();
-      },
+      title: muted ? "取消静音" : "静音",
     },
-    "静音",
-  );
+    muted ? "已静音" : "静音",
+  ));
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await setLevel(id, "mute", muted ? 0 : 1);
+      card.muted = !muted;
+      button.replaceWith(muteButton(id, card));
+    } catch {
+      button.disabled = false;
+      render();
+    }
+  });
+  return button;
 }
 
 /** @param {HTMLElement} box @param {ComputerView[]} computers */

@@ -112,13 +112,13 @@ mod unsupported {
         fn dim_curve(&self) -> DimCurve {
             DimCurve::Linear { floor: 0.15 }
         }
-        fn endpoint(&self, _: &str) -> Result<Option<EndpointVolume>> {
+        fn endpoint(&self) -> Result<Option<EndpointVolume>> {
             Ok(None)
         }
-        fn set_endpoint_level(&self, _: &str, _: f32) -> Result<()> {
+        fn set_endpoint_level(&self, _: f32) -> Result<()> {
             Err(Error::Unsupported("当前操作系统的系统音量"))
         }
-        fn set_endpoint_mute(&self, _: &str, _: bool) -> Result<()> {
+        fn set_endpoint_mute(&self, _: bool) -> Result<()> {
             Err(Error::Unsupported("当前操作系统的系统音量"))
         }
     }
