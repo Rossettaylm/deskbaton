@@ -13,7 +13,10 @@ pub struct VcpValue {
 /// 显示器明确回「不支持」与读到值分开；读写失败走 `Err`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VcpRead {
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     Value(VcpValue),
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", test)),
+        allow(dead_code)
+    )]
     Unsupported,
 }
