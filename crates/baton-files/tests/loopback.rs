@@ -189,6 +189,39 @@ fn leftovers(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn reverse_upload_uses_the_control_dialer_and_checks_the_full_manifest() {
+    let (mac, win) = linked();
+    let (a, b) = (side(&mac, true, true), side(&win, true, true));
+    let src = tempfile::tempdir().unwrap();
+    let paths = (0..5)
+        .map(|i| {
+            let file = src.path().join(format!("样本 {i}.MD"));
+            fs::write(&file, vec![i as u8; 275_000]).unwrap();
+            file
+        })
+        .collect::<Vec<_>>();
+    b.service.send(&DeviceId("mac".into()), &paths).unwrap();
+    wait("反向传输回执", || ended(&b, Direction::Send));
+    assert_eq!(
+        phase(&b, Direction::Send),
+        Some(Phase::Done {
+            received: 5,
+            failed: 0
+        })
+    );
+    for file in paths {
+        assert_eq!(
+            fs::read(a.inbox.path().join(file.file_name().unwrap())).unwrap(),
+            fs::read(file).unwrap()
+        );
+    }
+    assert!(
+        a.service.cards().is_empty(),
+        "纯文本批次超出摘要长度也不留取用卡片"
+    );
+}
+
+#[test]
 fn sends_a_folder_and_files_with_rename_on_conflict() {
     let (mac, win) = linked();
     let (a, b) = (side(&mac, true, true), side(&win, true, true));
@@ -285,6 +318,12 @@ fn confirm_mode_waits_for_user_and_can_reject() {
                 .any(|s| matches!(s.phase, Phase::Done { received: 1, .. }))
     });
     assert_eq!(fs::read(b.inbox.path().join("a.txt")).unwrap(), b"abc");
+    assert!(
+        !b.service
+            .cards()
+            .iter()
+            .any(|c| matches!(c.view.phase, Phase::Done { .. }))
+    );
 }
 
 #[test]
@@ -342,7 +381,9 @@ fn offline_target_is_woken_and_send_can_be_canceled() {
     fs::write(&file, b"abc").unwrap();
     let win = DeviceId("win".into());
     let id = service.send(&win, &[file]).unwrap();
-    assert_eq!(service.snapshot()[0].phase, Phase::Waking);
+    wait("准备完成", || {
+        service.snapshot()[0].phase == Phase::Waking
+    });
     assert_eq!(
         events_rx.recv_timeout(WAIT).unwrap(),
         Event::WakeFor(win.clone())
@@ -464,6 +505,18 @@ fn bad_hash_drops_file_and_traversal_fails_session() {
     assert!(leftovers(b.inbox.path()).is_empty());
 
     b.service.dismiss(&DeviceId("mac".into()), 42);
+    wait("上一批回执", || {
+        raw.0.lock().unwrap().iter().any(|msg| {
+            matches!(
+                msg,
+                Message::FileResult {
+                    session_id: 42,
+                    received: 0,
+                    failed: 1
+                }
+            )
+        })
+    });
     raw.0.lock().unwrap().clear();
     let token = raw.offer(&mac, 3);
     let upload = mac

@@ -1,6 +1,9 @@
 # DeskBaton 文件快传设计
 
+> 2026-12-19 修订以[单页面板、剪贴板与主动快传](2026-12-19-clipboard-file-interaction-design.md)为准。协议 v7，离线仅保留每台最新有效复制 10 分钟，重连保护本机复制。原多条补发、分页和设备右键挑文件描述为历史设计。
+
 日期：2026-10-19　状态：已实现，硬件验收待实测
+
 
 主设计见 `2026-10-16-deskbaton-design.md`，配对与链路见 `2026-10-17-pairing-design.md`，本机设置见 `2026-10-17-panel-settings-design.md`。协议借鉴见 `docs/research/2026-10-19-localsend-protocol.md`。冲突时以本文为准。
 

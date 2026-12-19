@@ -34,6 +34,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 pub trait FileObserver: Send + Sync {
     fn changed(&self);
     fn offered(&self, from: &DeviceId);
+    fn delivered(&self, _to: &DeviceId, _files: u32) {}
     /// `location` 为收下的第一个顶层条目。
     fn received(&self, from: &DeviceId, files: u32, location: Option<&Path>);
 }
@@ -107,22 +108,59 @@ impl FileService {
 
     /// 把选中的文件和文件夹发给 `to`。对方离线时先唤醒，最多等 30 秒。
     pub fn send(&self, to: &DeviceId, paths: &[PathBuf]) -> Result<SessionId> {
-        let sources = walk::collect(paths)?;
-        let entries: Vec<_> = sources.iter().map(|s| s.entry.clone()).collect();
-        let summary = OfferSummary::of(&entries);
+        if paths.is_empty() {
+            return Err(Error::File("请选择文件".into()));
+        }
         let id = random_id()?;
         let key = (to.clone(), id);
-        let online = self.inner.link.is_online(to);
-        lock(&self.inner.sessions).send(to, id, summary.clone(), online, Instant::now());
-        lock(&self.inner.outgoing).insert(key.clone(), sources);
-        lock(&self.inner.roots).insert(key.clone(), paths.to_vec());
-        let cancel = self.inner.cancel_flag(&key);
+        let names = paths
+            .iter()
+            .filter_map(|p| p.file_name())
+            .take(3)
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        let identity = self.inner.identity(to);
+        let paths = paths.to_vec();
+        let cancel = {
+            let mut sessions = lock(&self.inner.sessions);
+            if !sessions.prepare(to, id, names) {
+                return Err(Error::File("文件任务编号冲突".into()));
+            }
+            lock(&self.inner.roots).insert(key.clone(), paths.clone());
+            self.inner.cancel_flag(&key)
+        };
         self.inner.changed();
         let inner = Arc::clone(&self.inner);
-        thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("file-offer".into())
-            .spawn(move || inner.offer_when_online(&key, summary, &cancel))
-            .map_err(|e| Error::File(format!("无法启动发送线程：{e}")))?;
+            .spawn(move || {
+                let sources = match walk::collect_until(&paths, &|| cancel.load(Ordering::SeqCst)) {
+                    Ok(sources) => sources,
+                    Err(e) => {
+                        inner.fail(&key, &e.to_string());
+                        return;
+                    }
+                };
+                let entries: Vec<_> = sources.iter().map(|s| s.entry.clone()).collect();
+                let summary = OfferSummary::of(&entries);
+                let online = inner.link.is_online(&key.0);
+                {
+                    let mut sessions = lock(&inner.sessions);
+                    if cancel.load(Ordering::SeqCst)
+                        || !sessions.send(&key.0, id, summary.clone(), online, Instant::now())
+                    {
+                        return;
+                    }
+                    lock(&inner.outgoing).insert(key.clone(), sources);
+                }
+                inner.changed();
+                inner.offer_when_online(&key, summary, &cancel, identity.as_deref())
+            });
+        if let Err(e) = spawned {
+            let error = Error::File(format!("无法启动发送线程：{e}"));
+            self.inner.fail(&(to.clone(), id), &error.to_string());
+            return Err(error);
+        }
         Ok(id)
     }
 
@@ -193,9 +231,8 @@ impl FileService {
     }
 
     pub fn snapshot(&self) -> Vec<SessionView> {
-        let mut sessions = lock(&self.inner.sessions);
-        sessions.tick(Instant::now());
-        sessions.views()
+        self.inner.expire_sessions();
+        lock(&self.inner.sessions).views()
     }
 
     /// 面板卡片：在会话视图上加上能否重试、以及「在访达中显示」的路径。
@@ -204,6 +241,7 @@ impl FileService {
         let roots = lock(&self.inner.roots);
         views
             .into_iter()
+            .filter(|view| !(view.text_only && matches!(view.phase, Phase::Done { failed: 0, .. })))
             .map(|view| {
                 let key = (view.peer.clone(), view.id);
                 let (can_retry, reveal) = match (&view.phase, view.direction) {
@@ -273,8 +311,35 @@ impl Inner {
             .is_none_or(|c| c.load(Ordering::SeqCst))
     }
 
+    fn identity(&self, peer: &DeviceId) -> Option<String> {
+        self.link
+            .snapshot()
+            .paired
+            .into_iter()
+            .find(|p| p.peer.name == peer.0)
+            .map(|p| p.peer.fingerprint)
+    }
+
+    fn expire_sessions(&self) {
+        let expired = lock(&self.sessions).tick(Instant::now());
+        for key in &expired {
+            self.cleanup(key);
+            self.notifier
+                .notify(&format!("{} 未能唤醒，未发送", key.0.0));
+        }
+        if !expired.is_empty() {
+            self.changed();
+        }
+    }
+
     /// 发送线程：等目标上线（必要时先唤醒），然后发出请求。
-    fn offer_when_online(&self, key: &Key, summary: OfferSummary, cancel: &AtomicBool) {
+    fn offer_when_online(
+        &self,
+        key: &Key,
+        summary: OfferSummary,
+        cancel: &AtomicBool,
+        identity: Option<&str>,
+    ) {
         let (peer, id) = key;
         let mut woke = false;
         loop {
@@ -289,20 +354,17 @@ impl Inner {
                 woke = true;
                 let _ = lock(&self.events).send(Event::WakeFor(peer.clone()));
             }
-            let expired = lock(&self.sessions).tick(Instant::now());
-            if expired.contains(key) {
-                self.notifier
-                    .notify(&format!("{} 未能唤醒，未发送", peer.0));
-                self.cleanup(key);
-                self.changed();
-                return;
-            }
+            self.expire_sessions();
             thread::sleep(Duration::from_millis(200));
         }
         let offered = lock(&self.sessions)
             .get(peer, *id)
             .is_some_and(|s| s.phase == Phase::Offered);
         if !offered {
+            return;
+        }
+        if identity.is_none() || self.identity(peer).as_deref() != identity {
+            self.fail(key, "目标配对已变化，请重新选择");
             return;
         }
         self.changed();
@@ -454,6 +516,18 @@ impl Inner {
                 summary,
             } => self.on_offer(from, session_id, summary),
             Message::FileAccept { session_id, token } => self.on_accept(from, session_id, token),
+            Message::FilePull { session_id, token } => {
+                if lock(&self.sessions).claim_token(from, session_id, &token) {
+                    let inner = Arc::clone(self);
+                    let peer = from.clone();
+                    thread::spawn(move || {
+                        match inner.link.open_download(&peer, session_id, token) {
+                            Ok(download) => inner.receive_stream(peer, session_id, download),
+                            Err(e) => inner.fail(&(peer, session_id), &e.to_string()),
+                        }
+                    });
+                }
+            }
             Message::FileReject { session_id, reason } => self.on_reject(from, session_id, reason),
             Message::FileCancel { session_id } => {
                 self.end(from, session_id, Phase::Canceled { by_peer: true });
@@ -481,7 +555,22 @@ impl Inner {
     }
 
     fn on_result(&self, from: &DeviceId, id: SessionId, received: u32, failed: u32) {
+        let expected = lock(&self.sessions)
+            .get(from, id)
+            .filter(|s| s.direction == Direction::Send && s.phase == Phase::Transferring)
+            .map(|s| s.summary.files);
+        let Some(expected) = expected else { return };
+        if received.checked_add(failed) != Some(expected) {
+            self.fail(&(from.clone(), id), "保存回执与文件清单不一致");
+            return;
+        }
         if !self.end(from, id, Phase::Done { received, failed }) {
+            return;
+        }
+        if failed == 0
+            && let Some(observer) = &self.observer
+        {
+            observer.delivered(from, received);
             return;
         }
         self.notifier.notify(&match failed {
@@ -534,6 +623,13 @@ impl Inner {
     ) {
         if !lock(&self.sessions).claim_token(&from, id, token) {
             log::info!("{} 的文件连接令牌不符", from.0);
+            return;
+        }
+        self.receive_stream(from, id, download);
+    }
+
+    fn receive_stream(self: &Arc<Self>, from: DeviceId, id: SessionId, download: FileDownload) {
+        if self.is_canceled(&(from.clone(), id)) {
             return;
         }
         let dir = match self.receive_dir() {

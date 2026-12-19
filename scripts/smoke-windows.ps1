@@ -59,6 +59,10 @@ if (-not (WaitUntil { Test-Path $exe } 30)) {
 }
 $installDir = Split-Path $exe -Parent
 Write-Host "已安装：$exe"
+$cli = Join-Path $installDir 'deskbaton.exe'
+if (-not (Test-Path $cli)) { Fail '未安装 deskbaton 命令' }
+& $cli send --help
+if ($LASTEXITCODE) { Fail '无法启动发送命令' }
 if (-not (Test-Path $sendTo)) { Fail "安装后缺少「发送到」快捷方式：$sendTo" }
 $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($sendTo)
 if ($lnk.TargetPath -ne $exe -or $lnk.Arguments -ne '--send') {
@@ -85,4 +89,5 @@ if (-not (WaitUntil { -not (RunValue) } 30)) { Fail '卸载后 HKCU Run 键仍�
 if (-not (WaitUntil { -not (Test-Path $exe) } 30)) { Fail "卸载后程序仍在：$exe" }
 if (Test-Path $sendTo) { Fail "卸载后「发送到」快捷方式仍在：$sendTo" }
 
+if (Test-Path $cli) { Fail '卸载后仍有 deskbaton 命令' }
 Write-Host '冒烟测试通过'

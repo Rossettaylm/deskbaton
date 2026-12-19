@@ -131,6 +131,8 @@ mod tests {
             "不得写死 0.0.1 文件名"
         );
         assert!(yml.contains("tauri-apps/tauri-action"));
+        assert!(yml.contains("binaries/deskbaton-aarch64-apple-darwin"));
+        assert!(yml.contains("binaries/deskbaton-x86_64-pc-windows-msvc.exe"));
         assert!(yml.contains("crates/baton-gui"));
         assert!(yml.contains("scripts/check-sleep-helper.sh"));
         assert!(

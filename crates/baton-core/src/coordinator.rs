@@ -504,6 +504,8 @@ impl Coordinator {
             | Message::FileReject { .. }
             | Message::FileCancel { .. }
             | Message::FileResult { .. }
+            | Message::FilePull { .. }
+            | Message::FilePullHello { .. }
             | Message::FileHello { .. } => {}
         }
     }

@@ -93,20 +93,28 @@ jobs:
           version=$(awk '/^\[workspace.package\]/{p=1;next} /^\[/{p=0} p && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Prepare macOS helper
+      - name: Prepare macOS helper and CLI
         if: runner.os == 'macOS'
         run: |
-          cargo build --release -p baton-sleep-helper
+          cargo build --release -p baton-sleep-helper -p baton-agent
           mkdir -p crates/baton-gui/binaries
           cp target/release/deskbaton-sleep-helper \
             crates/baton-gui/binaries/deskbaton-sleep-helper-aarch64-apple-darwin
-      - name: Strip externalBin on Windows
+          cp target/release/deskbaton crates/baton-gui/binaries/deskbaton-aarch64-apple-darwin
+          conf=crates/baton-gui/tauri.conf.json
+          jq '.bundle.externalBin += ["binaries/deskbaton"]' "$conf" > "$conf.tmp"
+          mv "$conf.tmp" "$conf"
+      - name: Prepare Windows CLI
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          cargo build --release -p baton-agent
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force crates/baton-gui/binaries | Out-Null
+          Copy-Item target/release/deskbaton.exe crates/baton-gui/binaries/deskbaton-x86_64-pc-windows-msvc.exe
           $conf = 'crates/baton-gui/tauri.conf.json'
           $j = Get-Content $conf -Raw | ConvertFrom-Json
-          $j.bundle.externalBin = @()
+          $j.bundle.externalBin = @('binaries/deskbaton')
           $j | ConvertTo-Json -Depth 20 | Set-Content $conf
       - uses: tauri-apps/tauri-action@v0
         if: github.event_name == 'workflow_dispatch'

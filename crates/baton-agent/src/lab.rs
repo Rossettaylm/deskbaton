@@ -103,6 +103,8 @@ pub(super) struct Side {
     pub clipboard: Arc<Clipboard>,
     dir: TempDir,
     peer: Option<Box<Agent>>,
+    #[cfg(test)]
+    pub test_address: Option<std::net::SocketAddr>,
 }
 
 pub fn config() -> Config {
@@ -129,6 +131,8 @@ fn start_side(mut options: Options, display: Monitor, peer: Option<Box<Agent>>) 
         options,
         Some(Side {
             display,
+            #[cfg(test)]
+            test_address: None,
             clipboard: Arc::new(Clipboard(Mutex::new(ClipboardRead::Empty))),
             dir,
             peer,
@@ -168,7 +172,10 @@ pub fn start(mut options: Options, display: Monitor) -> Result<Agent> {
 }
 
 fn wait_until(what: &str, condition: impl Fn() -> bool) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    wait_for(what, Duration::from_secs(8), condition)
+}
+fn wait_for(what: &str, limit: Duration, condition: impl Fn() -> bool) -> Result<()> {
+    let deadline = Instant::now() + limit;
     while !condition() {
         if Instant::now() >= deadline {
             return Err(Error::Net(format!("模拟测试超时：{what}")));
@@ -317,4 +324,147 @@ mod tests {
                 .is_err()
         );
     }
+}
+
+/// 在两台主机各运行一次，只允许私有局域网或回环地址。
+#[cfg(test)]
+#[test]
+#[ignore = "需要另一台主机和临时配对令牌"]
+fn cross_host_clipboard_and_files() -> Result<()> {
+    use baton_core::ids::DeviceId;
+    let _ = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("baton_net=debug,baton_agent=info"),
+    )
+    .try_init();
+    let address = |key: &str| {
+        let addr: std::net::SocketAddrV4 = std::env::var(key).unwrap().parse().unwrap();
+        assert!(addr.ip().is_private() || addr.ip().is_loopback());
+        std::net::SocketAddr::V4(addr)
+    };
+    let listen = address("DB_TEST_LISTEN");
+    let dial = address("DB_TEST_PEER");
+    let token = std::env::var("DB_TEST_SECRET").unwrap();
+    assert!(token.len() >= 32);
+    let (me, other) = if cfg!(windows) {
+        ("Windows", "Mac")
+    } else {
+        ("Mac", "Windows")
+    };
+    let dir = tempfile::tempdir().map_err(io_error)?;
+    let root = dir.path().to_owned();
+    let destination = root.join("received");
+    std::fs::create_dir(&destination).map_err(io_error)?;
+    let mut config = config();
+    config.network.token = Some(token);
+    config.name = Some(me.into());
+    if cfg!(windows) {
+        config.peers.push(PeerConfig {
+            name: other.into(),
+            address: Some(dial.to_string()),
+            wol_mac: None,
+        });
+    }
+    let clip = Arc::new(Clipboard(Mutex::new(ClipboardRead::Empty)));
+    let agent = Agent::start_inner(
+        Options {
+            config,
+            data_dir: root.clone(),
+            notifier: Box::new(Quiet),
+            observer: None,
+            file_observer: None,
+            on_stopped: Box::new(|| {}),
+        },
+        Some(Side {
+            display: Monitor::default(),
+            clipboard: clip.clone(),
+            dir,
+            peer: None,
+            test_address: Some(listen),
+        }),
+    )?;
+    let peer = DeviceId(other.into());
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !agent.link.is_online(&peer) {
+        if Instant::now() > deadline {
+            return Err(Error::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for text in ["第一轮 A", "第二轮 B", "第一轮 A"] {
+        let a = ClipboardContent::Text(format!("Mac → Windows {text}"));
+        let b = ClipboardContent::Text(format!("Windows → Mac {text}"));
+        let (send, receive) = if cfg!(windows) { (b, a) } else { (a, b) };
+        let wait = || {
+            wait_until("跨机剪贴板", || {
+                clip.read().ok() == Some(ClipboardRead::Content(receive.clone()))
+            })
+        };
+        if cfg!(windows) {
+            wait()?
+        }
+        clip.write(&send)?;
+        if !cfg!(windows) {
+            wait()?
+        }
+        println!("{me} 剪贴板 {text} 通过");
+    }
+    let data = |name: &str| vec![name.as_bytes()[0]; 1024 * 1024 + 123];
+    let folder = root.join("联调 目录");
+    std::fs::create_dir(&folder).map_err(io_error)?;
+    std::fs::write(folder.join("数据.bin"), data(me)).map_err(io_error)?;
+    let note = root.join("中文 'test'.txt");
+    std::fs::write(&note, me).map_err(io_error)?;
+    let id = agent.files.send(&peer, &[note, folder])?;
+    wait_for("跨机收发", Duration::from_secs(45), || {
+        let sessions = agent.files.snapshot();
+        sessions.iter().any(|s| s.id == id)
+            && sessions
+                .iter()
+                .filter(|s| {
+                    matches!(
+                        s.phase,
+                        Phase::Done {
+                            failed: 0,
+                            received: 2
+                        }
+                    )
+                })
+                .count()
+                == 2
+    })
+    .inspect_err(|_| eprintln!("{me} 收发状态 {:?}", agent.files.snapshot()))?;
+    assert_eq!(
+        std::fs::read(destination.join("联调 目录/数据.bin")).map_err(io_error)?,
+        data(other)
+    );
+    assert_eq!(
+        std::fs::read(destination.join("中文 'test'.txt")).map_err(io_error)?,
+        other.as_bytes()
+    );
+    // 完成后再交换一次跨帧图片，确保任一端都不会在另一端收到保存回执前退出。
+    let image = |name: &str| ClipboardContent::ImagePng(vec![name.as_bytes()[0]; 130 * 1024]);
+    let received = ClipboardRead::Content(image(other));
+    let wait = || {
+        wait_for("跨帧图片", Duration::from_secs(45), || {
+            clip.read().ok().as_ref() == Some(&received)
+        })
+    };
+    if cfg!(windows) {
+        wait()?
+    }
+    clip.write(&image(me))?;
+    let ack = ClipboardContent::Text("图片收妥".into());
+    if cfg!(windows) {
+        wait_until("图片回执", || {
+            clip.read().ok() == Some(ClipboardRead::Content(ack.clone()))
+        })?;
+    } else {
+        wait()?;
+        clip.write(&ack)?;
+        wait_until("对端收到回执并退出", || {
+            !agent.link.is_online(&peer)
+        })?;
+    }
+    println!("{me} 与 {other} 跨帧图片通道、双向文件发送、保存和逐字节检查通过");
+    Ok(())
 }

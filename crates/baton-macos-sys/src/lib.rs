@@ -109,3 +109,7 @@ unsafe extern "C" {
     /// 距离该来源最近一次指定类型事件的秒数。
     pub fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
 }
+
+unsafe extern "C" {
+    pub fn deskbaton_clipboard_revision() -> u64;
+}

@@ -14,14 +14,20 @@ pub struct Source {
 }
 
 /// 选中的顶层条目重名时（来自不同文件夹）依次编号，接收方据首段区分它们。
+#[cfg(test)]
 pub fn collect(paths: &[PathBuf]) -> Result<Vec<Source>> {
+    collect_until(paths, &|| false)
+}
+
+pub fn collect_until(paths: &[PathBuf], canceled: &dyn Fn() -> bool) -> Result<Vec<Source>> {
     let mut out = Vec::new();
     let mut tops = HashSet::new();
     for path in paths {
-        let Ok(meta) = fs::symlink_metadata(path) else {
-            log::info!("跳过读不到的 {}", path.display());
-            continue;
-        };
+        if canceled() {
+            return Err(Error::File("已取消".into()));
+        }
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| Error::File(format!("无法读取 {}：{e}", path.display())))?;
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -42,7 +48,7 @@ pub fn collect(paths: &[PathBuf]) -> Result<Vec<Source>> {
                 entry: entry(vec![top.clone()], EntryKind::Dir, 0),
                 path: None,
             });
-            walk(path, &[top], &mut out);
+            walk(path, &[top], &mut out, canceled)?;
         } else if meta.is_file() {
             out.push(Source {
                 entry: entry(vec![top], EntryKind::File, meta.len()),
@@ -56,22 +62,30 @@ pub fn collect(paths: &[PathBuf]) -> Result<Vec<Source>> {
     Ok(out)
 }
 
-fn walk(dir: &Path, prefix: &[String], out: &mut Vec<Source>) {
-    let mut children: Vec<(String, PathBuf)> = match fs::read_dir(dir) {
-        Ok(read) => read
-            .filter_map(|e| e.ok())
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .collect(),
-        Err(e) => {
-            log::info!("跳过读不到的文件夹 {}：{e}", dir.display());
-            return;
+fn walk(
+    dir: &Path,
+    prefix: &[String],
+    out: &mut Vec<Source>,
+    canceled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let io_error = |e| Error::File(format!("无法读取目录 {}：{e}", dir.display()));
+    let mut children = Vec::new();
+    for child in fs::read_dir(dir).map_err(io_error)? {
+        if canceled() {
+            return Err(Error::File("已取消".into()));
         }
-    };
+        let child = child.map_err(io_error)?;
+        children.push((
+            child.file_name().to_string_lossy().into_owned(),
+            child.path(),
+        ));
+    }
     children.sort();
     for (name, path) in children {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
+        if canceled() {
+            return Err(Error::File("已取消".into()));
+        }
+        let meta = fs::symlink_metadata(&path).map_err(io_error)?;
         let mut segments = prefix.to_vec();
         segments.push(name);
         if meta.file_type().is_symlink() {
@@ -82,7 +96,7 @@ fn walk(dir: &Path, prefix: &[String], out: &mut Vec<Source>) {
                 entry: entry(segments.clone(), EntryKind::Dir, 0),
                 path: None,
             });
-            walk(&path, &segments, out);
+            walk(&path, &segments, out, canceled)?;
         } else if meta.is_file() {
             out.push(Source {
                 entry: entry(segments, EntryKind::File, meta.len()),
@@ -90,6 +104,7 @@ fn walk(dir: &Path, prefix: &[String], out: &mut Vec<Source>) {
             });
         }
     }
+    Ok(())
 }
 
 fn entry(path: Vec<String>, kind: EntryKind, size: u64) -> Entry {

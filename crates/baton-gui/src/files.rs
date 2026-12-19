@@ -1,4 +1,4 @@
-//! 文件快传的面板命令：右键发送、选择框、会话卡片、接收设置、系统「发送到」/ 服务菜单。
+//! 文件快传的面板命令：剪贴板候选、会话卡片、接收设置、系统「发送到」/ 服务菜单。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +27,10 @@ pub struct FilesUi {
     /// 系统选择框打开期间，面板失焦不收起。
     pub picking: AtomicBool,
     /// 从系统菜单发起、等用户选目标的路径。
-    pending: Mutex<Vec<PathBuf>>,
+    pending: Mutex<Option<Vec<PathBuf>>>,
+    // 已完成或手动收起的复制不因面板重开而重复提示。
+    consumed: Mutex<Option<u64>>,
+    pub(crate) lab_selection: Mutex<Option<(u64, Vec<PathBuf>)>>,
     /// 上次发送的设备，选择器里排第一并默认选中。
     last_target: Mutex<Option<String>>,
 }
@@ -45,10 +48,6 @@ impl FilesUi {
             .last_target
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(peer.to_owned());
-    }
-
-    fn take_pending(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -110,13 +109,16 @@ pub fn request_send(app: &AppHandle, paths: Vec<PathBuf>) {
         }
         [only] => {
             spawn_send(app, only.peer.name.clone(), paths);
-            focus_files(app);
         }
         _ => {
-            *app.state::<FilesUi>()
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = paths;
+            let ui = app.state::<FilesUi>();
+            let mut pending = ui.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            if pending.is_some() {
+                notify::show("请先处理上一批待发送文件，再发送本批");
+                return;
+            }
+            *pending = Some(paths);
+            drop(pending);
             let _ = app.emit_to(PANEL, "send-pick", ());
             focus_files(app);
         }
@@ -125,6 +127,7 @@ pub fn request_send(app: &AppHandle, paths: Vec<PathBuf>) {
 
 #[derive(Serialize)]
 pub struct PendingSend {
+    revision: Option<String>,
     count: usize,
     names: Vec<String>,
     targets: Vec<Target>,
@@ -132,17 +135,42 @@ pub struct PendingSend {
 
 #[derive(Serialize)]
 struct Target {
+    fingerprint: String,
     name: String,
     platform: Option<Platform>,
     online: bool,
 }
 
+fn selection(ui: &FilesUi) -> Result<Option<(u64, Vec<PathBuf>)>> {
+    if crate::debug::lab_mode() {
+        return Ok(ui
+            .lab_selection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone());
+    }
+    baton_clipboard::file_selection()
+}
+
 #[tauri::command]
 pub fn pending_send(slot: State<'_, AgentSlot>, ui: State<'_, FilesUi>) -> Option<PendingSend> {
-    let pending = ui.pending.lock().unwrap_or_else(PoisonError::into_inner);
-    if pending.is_empty() {
-        return None;
-    }
+    let external = ui
+        .pending
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let (revision, pending) = if let Some(paths) = external {
+        (None, paths)
+    } else {
+        if !slot.with_agent(|a| a.clipboard_sync()).unwrap_or(false) {
+            return None;
+        }
+        let (revision, paths) = selection(&ui).ok()??;
+        if *ui.consumed.lock().unwrap_or_else(PoisonError::into_inner) == Some(revision) {
+            return None;
+        }
+        (Some(revision.to_string()), paths)
+    };
     let mut targets: Vec<Target> = slot
         .link
         .as_ref()?
@@ -151,6 +179,7 @@ pub fn pending_send(slot: State<'_, AgentSlot>, ui: State<'_, FilesUi>) -> Optio
         .into_iter()
         .map(|p| Target {
             name: p.peer.name,
+            fingerprint: p.peer.fingerprint,
             platform: p.peer.platform,
             online: p.online,
         })
@@ -158,66 +187,80 @@ pub fn pending_send(slot: State<'_, AgentSlot>, ui: State<'_, FilesUi>) -> Optio
     if let Some(last) = ui.last_target() {
         targets.sort_by_key(|t| t.name != last);
     }
+    if targets.is_empty() {
+        return None;
+    }
     Some(PendingSend {
+        revision,
         count: pending.len(),
         names: pending
             .iter()
-            .take(3)
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect(),
         targets,
     })
 }
 
-#[tauri::command]
-pub fn send_pending(app: AppHandle, ui: State<'_, FilesUi>, peer: String) {
-    let paths = ui.take_pending();
-    spawn_send(&app, peer, paths);
+fn consume_clipboard(ui: &FilesUi, revision: &str) -> std::result::Result<Vec<PathBuf>, String> {
+    let (id, paths) = selection(ui).map_err(text)?.ok_or("文件选择已改变")?;
+    let mut used = ui.consumed.lock().unwrap_or_else(PoisonError::into_inner);
+    if id.to_string() != revision || *used == Some(id) {
+        return Err("文件选择已改变，请重新核对".into());
+    }
+    *used = Some(id);
+    Ok(paths)
 }
 
 #[tauri::command]
-pub fn discard_pending(ui: State<'_, FilesUi>) {
-    ui.take_pending();
-}
-
-/// 右键「发送文件… / 发送文件夹…」：弹系统选择框，选好后发给 `peer`。返回是否选了内容。
-#[tauri::command]
-pub async fn pick_and_send(
+pub fn send_pending(
     app: AppHandle,
+    ui: State<'_, FilesUi>,
     peer: String,
-    folder: bool,
-) -> std::result::Result<bool, String> {
-    let picker = app.clone();
-    let paths = tauri::async_runtime::spawn_blocking(move || pick(&picker, folder))
-        .await
-        .map_err(text)?;
-    if paths.is_empty() {
-        return Ok(false);
+    fingerprint: String,
+    online: bool,
+    revision: Option<String>,
+) -> std::result::Result<(), String> {
+    let slot = app.state::<AgentSlot>();
+    let paired = slot
+        .link
+        .as_ref()
+        .ok_or("设备服务未启动")?
+        .snapshot()
+        .paired;
+    let mut matches = paired.iter().filter(|t| t.peer.name == peer);
+    let target = matches.next().ok_or("目标已解绑")?;
+    if matches.next().is_some()
+        || target.peer.fingerprint != fingerprint
+        || (online && !target.online)
+    {
+        return Err("目标状态已改变，请重新核对".into());
     }
+    let paths = if let Some(revision) = revision {
+        if !slot.with_agent(|a| a.clipboard_sync()).unwrap_or(false) {
+            return Err("已关闭剪贴板同步".into());
+        }
+        consume_clipboard(&ui, &revision)?
+    } else {
+        ui.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or("没有待发送文件")?
+    };
     spawn_send(&app, peer, paths);
-    Ok(true)
+    Ok(())
 }
 
-fn pick(app: &AppHandle, folder: bool) -> Vec<PathBuf> {
-    let ui = app.state::<FilesUi>();
-    ui.picking.store(true, Ordering::SeqCst);
-    let dialog = app.dialog().file();
-    let picked = if folder {
-        dialog
-            .set_title("选择要发送的文件夹")
-            .blocking_pick_folders()
+#[tauri::command]
+pub fn discard_pending(ui: State<'_, FilesUi>, revision: Option<String>) {
+    if let Some(id) = revision {
+        *ui.consumed.lock().unwrap_or_else(PoisonError::into_inner) = id.parse().ok();
     } else {
-        dialog.set_title("选择要发送的文件").blocking_pick_files()
-    };
-    ui.picking.store(false, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window(PANEL) {
-        let _ = window.set_focus();
+        ui.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
-    picked
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|p| p.into_path().ok())
-        .collect()
 }
 
 #[tauri::command]

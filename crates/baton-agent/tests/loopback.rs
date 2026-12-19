@@ -1,13 +1,13 @@
 //! 两个已配对的 agent 在本机回环地址上经真实 TLS 链路完成双向交棒；显示器、电源为假实现。
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use baton_clipboard::{ClipboardBridge, EchoSet};
+use baton_clipboard::ClipboardBridge;
 use baton_core::channel::ChannelId;
 use baton_core::config::{Config, PeerConfig};
 use baton_core::coordinator::{Coordinator, Ports, Timings};
@@ -401,16 +401,9 @@ fn clipboard_outbox_flushes_after_fake_offline() {
         mac.link.send(&DeviceId("win".into()), &heartbeat).is_ok()
     });
 
-    let access = Arc::new(FakeClip(Mutex::new(ClipboardRead::Content(
-        ClipboardContent::Text("queued".into()),
-    ))));
-    let bridge = ClipboardBridge::new(
-        access,
-        Arc::new(AtomicBool::new(true)),
-        Arc::new(Quiet),
-        Arc::new(Mutex::new(EchoSet::new())),
-        10,
-    );
+    let access = Arc::new(FakeClip(Mutex::new(ClipboardRead::Empty)));
+    let bridge = ClipboardBridge::new(access.clone(), true, Arc::new(Quiet));
+    *access.0.lock().unwrap() = ClipboardRead::Content(ClipboardContent::Text("queued".into()));
     let mut peer = PeerRef {
         key: "fp-win".into(),
         to: DeviceId("win".into()),
@@ -421,12 +414,28 @@ fn clipboard_outbox_flushes_after_fake_offline() {
 
     peer.online = true;
     let link = Arc::clone(&mac.link);
-    bridge.tick(&[peer], |to, payload| {
+    let mut version = serde_json::Value::Null;
+    bridge.tick(&[peer.clone()], |_, payload| {
+        let header: serde_json::Value = serde_json::from_str(&payload.format).unwrap();
+        version = header["version"].clone();
+        assert!(payload.data.is_empty());
+        Ok(())
+    });
+    let reply = |op: &str| Payload {
+        format: serde_json::json!({"op":op,"version":version,"base":{"epoch":1,"seq":0}})
+            .to_string(),
+        data: vec![],
+    };
+    bridge.unpack(&peer.to, reply("pull")).unwrap();
+    bridge.tick(&[peer.clone()], |to, payload| {
         link.send_data(to, ChannelId::CLIPBOARD, HandoffId::REALTIME, payload)
     });
     wait_until("冲刷到达 win", || {
         win.received.lock().unwrap().as_slice() == ["queued"]
     });
+    assert_eq!(bridge.pending(), 1);
+    bridge.unpack(&peer.to, reply("ack")).unwrap();
+    bridge.tick(&[peer], |_, _| Ok(()));
     assert_eq!(bridge.pending(), 0);
 
     mac.shutdown();

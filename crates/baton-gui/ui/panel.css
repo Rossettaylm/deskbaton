@@ -1,0 +1,447 @@
+[hidden] {
+  display: none !important;
+}
+#home .head {
+  position: relative;
+  margin-bottom: 16px;
+  gap: 11px;
+}
+#more {
+  background: none;
+  border: 0;
+  text-align: left;
+}
+#more b {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#more small {
+  font-size: 10px;
+  color: #aba9a5;
+  margin-top: 4px;
+}
+#more svg {
+  height: 15px;
+  width: 15px;
+  color: #aeadab;
+}
+#more:hover svg,
+#more[aria-expanded="true"] svg {
+  color: var(--signal);
+}
+#menu {
+  top: 46px;
+  left: 0;
+  right: auto;
+}
+#menu button {
+  gap: 8px;
+  min-height: 34px;
+}
+#menu button.active {
+  color: var(--signal-hot);
+}
+.icon {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #b6b5b3;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  height: 34px;
+  width: 34px;
+}
+.icon svg {
+  width: 18px;
+  height: 18px;
+}
+.icon:hover {
+  background: var(--hover-strong);
+  color: var(--ink);
+}
+#home .computers-card {
+  margin: 0;
+  padding: 13px;
+}
+#home .card h3 {
+  font-size: 13.5px;
+}
+#home .card h3 small {
+  font: 11px var(--sans);
+  color: #afada9;
+}
+#ports {
+  gap: 9px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+#ports .computer {
+  height: 108px;
+  justify-content: center;
+  gap: 5px;
+  color: #eeece9;
+  font-family: var(--sans);
+}
+#ports .computer .name {
+  font: 600 14px var(--sans);
+}
+#ports .computer .owner {
+  flex-direction: row;
+  justify-content: center;
+  margin-top: 0;
+  gap: 5px;
+  color: #b6b5b3;
+  font: 11px var(--sans);
+  align-items: center;
+}
+#ports .owner small,
+#ports .owner b {
+  font: inherit;
+  opacity: 1;
+}
+#ports .owner small:before {
+  content: "·";
+  margin-right: 5px;
+}
+#ports .computer svg {
+  width: 28px;
+  height: 28px;
+  stroke-width: 1.6;
+  color: #bbbcc1;
+  margin-bottom: 3px;
+}
+#ports .computer.on,
+#ports .computer.on svg,
+#ports .computer.on .owner {
+  color: #ff914e;
+}
+#ports .computer.on .led {
+  display: none;
+}
+#ports .computer.remote:not(.on) .led {
+  background: var(--ok);
+  right: 10px;
+  top: 10px;
+  width: 6px;
+  height: 6px;
+  left: auto;
+}
+#ports .computer.offline:not(.on) .led {
+  background: #787878;
+}
+#ports .computer.on::after {
+  content: "当前";
+  position: absolute;
+  right: 7px;
+  top: 6px;
+  color: #ff9955;
+  font: 10px var(--sans);
+}
+#ports .computer.on {
+  cursor: default;
+}
+#ports .computer.on:active {
+  transform: none;
+}
+#connect {
+  font: 13px var(--sans);
+  width: 100%;
+  margin-top: 10px;
+  height: 36px;
+  color: #ddd;
+  border: 1px dashed var(--line-focus);
+  display: grid;
+  gap: 6px;
+  place-content: center;
+  justify-items: center;
+  border-radius: 9px;
+  background: var(--card-inset);
+}
+#connect:hover {
+  background: var(--hover-strong);
+}
+#home .levels {
+  padding: 14px 13px 12px;
+}
+#home .level-rows {
+  gap: 10px;
+}
+#home .levels-head {
+  margin-bottom: 10px;
+}
+#home .level {
+  font-size: 12px;
+}
+#footer {
+  align-items: center;
+  margin-top: 14px;
+  color: #aaa9a7;
+  font-size: 11px;
+}
+#key {
+  font: 10px var(--mono);
+  color: #bdbcb9;
+}
+#transfers {
+  margin: 10px 0 0;
+  gap: 8px;
+  max-height: 224px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+#transfers .quick,
+#pairing .quick {
+  margin: 0;
+  flex: none;
+  border-radius: 11px;
+  background: var(--card);
+  border-color: var(--line-strong);
+}
+#transfers .quick:has(button.info) {
+  background: linear-gradient(100deg, #1b2520, var(--card) 82%);
+  border-color: #36473d;
+}
+.quick .info strong {
+  font-size: 13px;
+}
+.quick .btn.primary {
+  color: #77e5a6;
+  background: var(--ok-wash);
+}
+.quick .btn {
+  min-height: 32px;
+}
+.quick .choices button {
+  white-space: nowrap;
+  padding: 0 4px;
+}
+#pairing:not(:empty) {
+  margin-bottom: 10px;
+}
+#settings .head {
+  position: relative;
+  margin-bottom: 14px;
+  justify-content: space-between;
+}
+#settings .head h2 {
+  font-size: 16px;
+  flex: 1;
+}
+#settings .prefs {
+  gap: 0;
+  padding: 3px 13px;
+}
+#settings .pref {
+  min-height: 41px;
+}
+#settings .pref + .pref {
+  border-top: 1px solid var(--line);
+}
+#settings summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+}
+#settings summary::-webkit-details-marker {
+  display: none;
+}
+#settings summary small {
+  margin-left: auto;
+}
+#settings summary svg {
+  width: 15px;
+  height: 15px;
+  color: #aaa;
+}
+#manage[open] summary svg {
+  transform: rotate(90deg);
+}
+#settings .foot {
+  margin-top: 10px;
+  align-items: center;
+}
+#settings .foot button {
+  font-size: 11.5px;
+}
+#manage {
+  margin-top: 0;
+}
+#manage summary {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#manage summary small {
+  font: 11px var(--sans);
+  color: #b4b3af;
+}
+#manage[open] summary {
+  margin-bottom: 8px;
+}
+#manage .device {
+  gap: 6px;
+}
+#manage .device .who {
+  font-size: 12px;
+}
+#manage .device .btn {
+  padding: 0 7px;
+}
+.transfer.quick {
+  padding: 10px 11px;
+  position: relative;
+  display: grid;
+  align-content: center;
+  min-height: 60px;
+}
+.quick .summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.quick .info {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: 12px;
+  color: var(--ink);
+  background: none;
+  border: 0;
+}
+.quick strong,
+.quick small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.quick small {
+  margin-top: 3px;
+  color: #b4b3af;
+  font-size: 11px;
+}
+.quick button.info:hover strong {
+  text-decoration: underline;
+}
+.quick .btn {
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+.quick .close {
+  min-width: 20px;
+  font-size: 16px;
+  padding: 0;
+}
+.quick .choices {
+  display: flex;
+  gap: 7px;
+  margin-top: 8px;
+}
+.quick .choices button {
+  flex: 1;
+}
+.quick ul {
+  list-style: none;
+  margin: 9px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-strong);
+  font-size: 11.5px;
+  line-height: 1.9;
+}
+.quick .btn.primary {
+  white-space: nowrap;
+}
+#transfers .quick .btn {
+  min-height: 32px;
+}
+#manage .device-list {
+  max-height: 180px;
+  overflow: auto;
+}
+#ports .computer {
+  min-width: 0;
+}
+#ports .computer:disabled {
+  opacity: 1;
+}
+#ports .computer.pending .led {
+  background: var(--signal);
+}
+#settings {
+  max-height: 620px;
+  overflow: auto;
+}
+#settings .foot {
+  margin: 6px 0 0;
+}
+#settings summary {
+  cursor: pointer;
+}
+#settings details[open] summary {
+  margin-bottom: 8px;
+}
+#transfers .transfer {
+  flex: none;
+  margin: 0;
+}
+#transfers .quick ul {
+  max-height: 104px;
+  overflow: auto;
+}
+#transfers .quick li {
+  word-break: break-all;
+}
+#transfers .choices {
+  flex-wrap: wrap;
+}
+#transfers .choices button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#more {
+  min-width: 0;
+}
+#more b span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#key {
+  white-space: nowrap;
+}
+#status[data-tone="err"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#manage .device .btn.ghost {
+  opacity: 1;
+}
+.icon:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+#ports .computer .name {
+  max-width: 100%;
+}
+#ports.computers {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+#ports:not(.computers) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+#transfers .quick .summary {
+  gap: 5px;
+}
+#transfers .quick .summary .btn.primary {
+  max-width: 55%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

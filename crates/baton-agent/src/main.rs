@@ -20,6 +20,8 @@ use clap::Parser;
     about = "DeskBaton：一台显示器、多台电脑，一键交棒"
 )]
 struct Args {
+    #[command(subcommand)]
+    command: Option<baton_agent::dispatch::Command>,
     #[arg(long, conflicts_with_all = ["config", "stdin", "debug_control"], help = "运行隔离的双端调试实例")]
     lab: bool,
     #[arg(long, help = "允许当前用户通过 deskbaton-cli debug 调试")]
@@ -52,6 +54,9 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Args) -> Result<()> {
+    if let Some(command) = args.command {
+        return command.run(args.lab);
+    }
     let path = match args.config {
         Some(path) => path,
         None => default_config_path()?,
@@ -93,6 +98,7 @@ fn run(args: Args) -> Result<()> {
         spawn_stdin_trigger(agent.events());
     }
     let events = agent.events();
+    let _dispatch = baton_agent::dispatch::start(&agent, args.lab)?;
     let agent = std::sync::Arc::new(agent);
     let _server = if args.debug_control || args.lab {
         let agent = agent.clone();

@@ -1,6 +1,7 @@
 //! 组装各平台实现，启动链路与交棒协调器。无界面的 `deskbaton` 与面板 `deskbaton-gui` 共用。
 
 pub mod control;
+pub mod dispatch;
 pub mod hotkey;
 pub mod lab;
 
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use baton_clipboard::{ClipboardBridge, ClipboardSync, EchoSet, SystemClipboard};
+use baton_clipboard::{ClipboardBridge, SystemClipboard};
 use baton_core::channel::ChannelId;
 use baton_core::config::{Config, DisplayMode};
 use baton_core::coordinator::{Coordinator, Ports};
@@ -21,7 +22,7 @@ use baton_core::ids::{DeviceId, HandoffId, InputCode, Platform};
 use baton_core::learn::InputCodeLearner;
 use baton_core::outbox::PeerRef;
 use baton_core::ports::{ClipboardAccess, DisplayInfo, Notifier, PeerLink};
-use baton_core::state_file::{LocalState, clamp_outbox_limit};
+use baton_core::state_file::LocalState;
 use baton_core::wake::WakeChain;
 use baton_core::{Error, Result};
 use baton_files::{FileObserver, FileService, FileSettings};
@@ -110,6 +111,10 @@ impl Agent {
         let mut link_config = link_config(&me, &config, identity, store);
         if lab.is_some() {
             link_config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            #[cfg(test)]
+            if let Some(addr) = lab.as_ref().and_then(|side| side.test_address) {
+                link_config.listen = addr;
+            }
             link_config.discovery = false;
         } else {
             baton_power::spawn_network_wake_watch(events.clone());
@@ -148,19 +153,10 @@ impl Agent {
             Some(side) => side.clipboard.clone(),
             None => Arc::new(SystemClipboard::new()),
         };
-        let echoes = Arc::new(Mutex::new(EchoSet::new()));
-        let clipboard = Arc::new(ClipboardSync::new(
-            Arc::clone(&access),
-            Arc::clone(&clipboard_sync),
-            Arc::clone(&notifier),
-            Arc::clone(&echoes),
-        ));
         let bridge = Arc::new(ClipboardBridge::new(
             access,
-            Arc::clone(&clipboard_sync),
+            local.clipboard_sync,
             Arc::clone(&notifier),
-            echoes,
-            clamp_outbox_limit(local.clipboard_outbox_limit),
         ));
         let (stop_clipboard, clipboard_stopped) = mpsc::channel();
         let clipboard_loop = ClipboardLoop {
@@ -195,7 +191,7 @@ impl Agent {
             input: baton_input::router_for(&config.input),
             wake: WakeChain::from_config(&config.power.wake_chain, baton_power::available_wakers()),
             link: Arc::clone(&link) as Arc<dyn baton_core::ports::PeerLink>,
-            participants: vec![clipboard],
+            participants: vec![bridge.clone()],
             notifier: Box::new(SharedNotifier(notifier)),
         };
         let display_mode = config.display.mode;
@@ -279,6 +275,7 @@ impl Agent {
     }
 
     pub fn set_clipboard_sync(&self, on: bool) {
+        self.clipboard.set_enabled(on);
         self.clipboard_sync.store(on, Ordering::SeqCst);
     }
 
@@ -346,7 +343,7 @@ struct Learning {
 }
 
 const LEARN_INTERVAL: Duration = Duration::from_secs(2);
-const CLIPBOARD_POLL: Duration = Duration::from_millis(500);
+const CLIPBOARD_POLL: Duration = Duration::from_millis(40);
 
 struct ClipboardLoop {
     bridge: Arc<ClipboardBridge>,

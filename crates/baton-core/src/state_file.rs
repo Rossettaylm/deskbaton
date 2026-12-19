@@ -30,7 +30,7 @@ pub struct LocalState {
     /// 兼容旧 `state.toml`；面板不再使用。
     #[serde(default = "default_clipboard_tab")]
     pub clipboard_tab: bool,
-    /// 每个对端发件箱最多几条；启动时读取，面板不提供旋钮。
+    /// 仅兼容旧版状态文件。实时同步始终只保留最新一项。
     #[serde(default = "default_clipboard_outbox_limit")]
     pub clipboard_outbox_limit: u32,
     /// 面板已经成功种过一次登录项；之后不再擅自打开开机自启。

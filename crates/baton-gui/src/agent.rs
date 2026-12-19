@@ -268,7 +268,14 @@ impl LinkObserver for PanelObserver {
         };
         let visible = slot.visible();
         let was_visible = self.was_visible.swap(visible, Ordering::SeqCst);
-        if visible && !was_visible && slot.files.as_ref().is_some_and(|f| f.needs_attention()) {
+        if visible
+            && !was_visible
+            && slot.files.as_ref().is_some_and(|f| {
+                f.snapshot()
+                    .iter()
+                    .any(|s| matches!(s.phase, baton_core::files::Phase::Pending))
+            })
+        {
             focus_files(&self.app);
         }
         let newest = slot.link.as_ref().and_then(|link| {
@@ -305,6 +312,13 @@ struct PanelFiles {
 }
 
 impl PanelFiles {
+    fn should_notify(&self) -> bool {
+        self.os.load(Ordering::SeqCst)
+            && !self
+                .app
+                .get_webview_window(PANEL)
+                .is_some_and(|window| window.is_visible().unwrap_or(false))
+    }
     fn visible(&self) -> bool {
         self.app
             .try_state::<AgentSlot>()
@@ -314,6 +328,31 @@ impl PanelFiles {
 
 impl FileObserver for PanelFiles {
     fn changed(&self) {
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            let Some(slot) = app.try_state::<AgentSlot>() else {
+                return;
+            };
+            let Some(files) = &slot.files else { return };
+            let active = files
+                .snapshot()
+                .iter()
+                .filter(|s| s.phase.is_active())
+                .count();
+            let title = if crate::debug::lab_mode() {
+                "DeskBaton 测试"
+            } else {
+                "DeskBaton"
+            };
+            if let Some(tray) = app.tray_by_id("main") {
+                let tip = if active == 0 {
+                    title.to_owned()
+                } else {
+                    format!("{title} · {active} 项文件传输")
+                };
+                let _ = tray.set_tooltip(Some(tip));
+            }
+        });
         let _ = self.app.emit_to(PANEL, "files-changed", ());
     }
 
@@ -326,10 +365,16 @@ impl FileObserver for PanelFiles {
         }
     }
 
+    fn delivered(&self, to: &DeviceId, files: u32) {
+        if self.should_notify() {
+            notify::show(&format!("已送达 {} · {files} 个文件", to.0));
+        }
+    }
+
     fn received(&self, from: &DeviceId, files: u32, location: Option<&Path>) {
         let message = format!("已收到来自 {} 的 {files} 个文件", from.0);
         log::info!("{message}");
-        if self.os.load(Ordering::SeqCst) {
+        if self.should_notify() {
             match location {
                 Some(path) => notify::show_reveal(&message, path),
                 None => notify::show(&message),

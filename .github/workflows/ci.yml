@@ -43,7 +43,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/agent/')
-        run: cargo build --locked -p baton-gui -p baton-cli
+        run: cargo build --locked -p baton-gui -p baton-cli -p baton-agent
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/agent/')
         with:
@@ -53,3 +53,4 @@ jobs:
           path: |
             target/debug/deskbaton-gui.exe
             target/debug/deskbaton-cli.exe
+            target/debug/deskbaton.exe

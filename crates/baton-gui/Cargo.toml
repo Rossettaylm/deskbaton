@@ -14,10 +14,12 @@ path = "src/main.rs"
 [dependencies]
 baton-agent.workspace = true
 baton-core.workspace = true
+baton-clipboard.workspace = true
 baton-display.workspace = true
 baton-net.workspace = true
 baton-files.workspace = true
 ctrlc.workspace = true
+tempfile.workspace = true
 serde.workspace = true
 log.workspace = true
 env_logger.workspace = true

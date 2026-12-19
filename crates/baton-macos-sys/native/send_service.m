@@ -46,3 +46,9 @@ int32_t deskbaton_register_send_service(deskbaton_send_cb cb) {
     NSUpdateDynamicServices();
     return DESKBATON_OK;
 }
+
+uint64_t deskbaton_clipboard_revision(void) {
+    @autoreleasepool {
+        return (uint64_t)NSPasteboard.generalPasteboard.changeCount;
+    }
+}

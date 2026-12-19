@@ -1,337 +1,585 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
-use baton_core::Result;
+use crate::sync::{Header, MAX_CLIPBOARD_BYTES, Version, decode};
+use baton_core::channel::ChannelId;
 use baton_core::ids::DeviceId;
-use baton_core::outbox::{Outbox, PeerRef};
-use baton_core::participant::Payload;
-use baton_core::ports::{ClipboardAccess, ClipboardRead, Notifier};
+use baton_core::outbox::PeerRef;
+use baton_core::participant::{HandoffParticipant, Payload};
+use baton_core::ports::{ClipboardAccess, ClipboardContent, ClipboardRead, Notifier};
+use baton_core::{Error, Result};
 
-use crate::echo::EchoSet;
-use crate::sync::MAX_CLIPBOARD_BYTES;
+const TTL: Duration = Duration::from_secs(600);
+const RETRY: Duration = Duration::from_secs(3);
 
-/// 轮询系统剪贴板，按对端分发或入箱。
-pub struct ClipboardBridge {
-    access: Arc<dyn ClipboardAccess>,
-    enabled: Arc<AtomicBool>,
-    notifier: Arc<dyn Notifier>,
-    echoes: Arc<Mutex<EchoSet>>,
-    outbox: Mutex<Outbox>,
+struct Copy {
+    content: Arc<ClipboardContent>,
+    base: Option<Version>,
+    when: Instant,
+    wall: SystemTime,
+}
+impl Copy {
+    fn expired(&self, now: Instant, wall: SystemTime) -> bool {
+        now.saturating_duration_since(self.when) >= TTL
+            || wall.duration_since(self.wall).is_ok_and(|d| d >= TTL)
+    }
 }
 
+#[derive(Default)]
+struct Peer {
+    local: Version,
+    remote: Option<Version>,
+    pending: Option<Copy>,
+    online: bool,
+    announce: bool,
+    last: Option<Instant>,
+    pull: Option<Version>,
+    done: Option<Version>,
+}
+
+impl Peer {
+    fn changed(&mut self, content: Option<Arc<ClipboardContent>>, now: Instant, wall: SystemTime) {
+        self.local.seq += 1;
+        self.announce = true;
+        self.pull = None;
+        self.pending = content.map(|content| Copy {
+            content,
+            base: self.remote,
+            when: now,
+            wall,
+        });
+    }
+
+    fn offer(
+        &mut self,
+        version: Version,
+        base: Option<Version>,
+        offer: bool,
+        empty: bool,
+    ) -> Option<Header> {
+        if let Some(old) = self.remote {
+            if old.epoch == version.epoch && old.seq > version.seq {
+                return None;
+            }
+            if old.epoch != version.epoch {
+                self.announce = true
+            }
+        }
+        if self.remote.is_none() {
+            self.announce = true
+        }
+        if self.remote != Some(version) {
+            self.pull = None
+        }
+        self.remote = Some(version);
+        if !offer {
+            return None;
+        }
+        let safe = base == Some(self.local) || (self.local.seq == 0 && empty);
+        if !safe || self.done == Some(version) {
+            self.done = Some(version);
+            return Some(Header::Ack {
+                version,
+                base: self.local,
+            });
+        }
+        self.pull = Some(version);
+        Some(Header::Pull {
+            version,
+            base: self.local,
+        })
+    }
+}
+
+#[derive(PartialEq)]
+enum Mark {
+    Revision(u64),
+    Fallback(ClipboardRead),
+}
+fn mark(access: &dyn ClipboardAccess) -> Result<Mark> {
+    match access.revision() {
+        Some(n) => Ok(Mark::Revision(n)),
+        None => access.read().map(Mark::Fallback),
+    }
+}
+#[derive(Default)]
+struct State {
+    enabled: bool,
+    mark: Option<Mark>,
+    empty: bool,
+    peers: HashMap<String, Peer>,
+}
+
+/// 接收回调只投递，读写、版本核对与回执均在剪贴板线程串行执行。
+pub struct ClipboardBridge {
+    access: Arc<dyn ClipboardAccess>,
+    notifier: Arc<dyn Notifier>,
+    state: Mutex<State>,
+    inbox: Mutex<VecDeque<(DeviceId, Header, Vec<u8>)>>,
+}
 impl ClipboardBridge {
     pub fn new(
         access: Arc<dyn ClipboardAccess>,
-        enabled: Arc<AtomicBool>,
+        enabled: bool,
         notifier: Arc<dyn Notifier>,
-        echoes: Arc<Mutex<EchoSet>>,
-        limit: u32,
     ) -> Self {
-        Self {
+        let this = Self {
             access,
-            enabled,
             notifier,
-            echoes,
-            outbox: Mutex::new(Outbox::new(limit)),
-        }
+            state: Mutex::default(),
+            inbox: Mutex::default(),
+        };
+        this.set_enabled(enabled);
+        this
     }
-
-    /// 丢掉已解绑的箱子；总开关打开时采集、分发、冲刷。
-    pub fn tick(&self, peers: &[PeerRef], mut send: impl FnMut(&DeviceId, Payload) -> Result<()>) {
-        self.outbox()
-            .retain_peers(peers.iter().map(|p| p.key.as_str()));
-        if !self.enabled.load(Ordering::SeqCst) {
+    pub fn set_enabled(&self, enabled: bool) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if s.enabled == enabled {
             return;
         }
-        if let Some((format, data)) = self.read_new() {
-            self.echoes().remember(&format, &data);
-            self.outbox()
-                .distribute(format, data, peers, |to, payload| send(to, payload).is_ok());
-        }
-        self.outbox()
-            .flush_online(peers, |to, payload| send(to, payload).is_ok());
-    }
-
-    /// 发件箱里还没送出的条数。
-    pub fn pending(&self) -> usize {
-        self.outbox().len()
-    }
-
-    /// 每个对端还没送出的条数。键与入箱时相同，不含正文。
-    pub fn pending_counts(&self) -> Vec<(String, usize)> {
-        self.outbox().counts()
-    }
-
-    fn read_new(&self) -> Option<(String, Vec<u8>)> {
-        let content = match self.access.read() {
-            Ok(ClipboardRead::Content(content)) => content,
-            Ok(ClipboardRead::Empty | ClipboardRead::Sensitive) => return None,
-            Err(e) => {
-                log::warn!("读取剪贴板失败：{e}");
-                return None;
-            }
+        self.inbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        *s = State {
+            enabled,
+            ..State::default()
         };
-        if content.bytes().len() > MAX_CLIPBOARD_BYTES {
-            if !self.echoes().contains(content.format(), content.bytes()) {
-                self.echoes().remember(content.format(), content.bytes());
-                self.notifier.notify("剪贴板过大，未同步");
+        if enabled {
+            s.mark = mark(self.access.as_ref()).ok();
+            s.empty = matches!(self.access.read(), Ok(ClipboardRead::Empty));
+        }
+    }
+    pub fn pending_counts(&self) -> Vec<(String, usize)> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .peers
+            .iter()
+            .filter(|(_, p)| p.pending.is_some())
+            .map(|(key, _)| (key.clone(), 1))
+            .collect()
+    }
+    pub fn pending(&self) -> usize {
+        self.pending_counts().len()
+    }
+    pub fn tick(&self, peers: &[PeerRef], send: impl FnMut(&DeviceId, Payload) -> Result<()>) {
+        self.tick_at(peers, send, Instant::now(), SystemTime::now())
+    }
+    fn tick_at(
+        &self,
+        peers: &[PeerRef],
+        mut send: impl FnMut(&DeviceId, Payload) -> Result<()>,
+        now: Instant,
+        wall: SystemTime,
+    ) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !s.enabled {
+            self.inbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            return;
+        }
+        s.peers.retain(|key, _| peers.iter().any(|p| &p.key == key));
+        for peer in peers {
+            let p = match s.peers.entry(peer.key.clone()) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let Ok(epoch) = getrandom::u64() else { return };
+                    e.insert(Peer {
+                        local: Version { epoch, seq: 0 },
+                        ..Peer::default()
+                    })
+                }
+            };
+            if !peer.online {
+                p.pull = None
             }
-            return None;
+            p.announce |= peer.online && !p.online;
+            p.online = peer.online;
+            if p.pending.as_ref().is_some_and(|c| c.expired(now, wall)) {
+                p.changed(None, now, wall)
+            }
         }
-        if self.echoes().contains(content.format(), content.bytes()) {
-            return None;
+        if self.observe(&mut s, now, wall).is_err() {
+            return;
         }
-        Some((content.format().into(), content.bytes().to_vec()))
+        let mut messages =
+            std::mem::take(&mut *self.inbox.lock().unwrap_or_else(PoisonError::into_inner));
+        while let Some((from, header, data)) = messages.pop_front() {
+            let Some(dest) = peers.iter().find(|p| p.online && p.to == from) else {
+                continue;
+            };
+            let empty = s.empty;
+            let Some(p) = s.peers.get_mut(&dest.key) else {
+                continue;
+            };
+            let reply = match header {
+                Header::State {
+                    version,
+                    base,
+                    offer,
+                } => p.offer(version, base, offer, empty),
+                Header::Pull { version, base } if version == p.local => {
+                    if let Some(copy) = &p.pending {
+                        let content = &copy.content;
+                        let msg = Header::Data {
+                            version,
+                            base,
+                            mime: content.format().into(),
+                        };
+                        if msg
+                            .encode(content.bytes().to_vec())
+                            .and_then(|packet| send(&from, packet))
+                            .is_err()
+                        {
+                            p.announce = true
+                        }
+                    }
+                    None
+                }
+                Header::Data {
+                    version,
+                    base,
+                    mime,
+                } if p.pull == Some(version) && base == p.local => {
+                    let Ok(content) = decode(&mime, data) else {
+                        continue;
+                    };
+                    if mark(self.access.as_ref()).ok() != s.mark {
+                        continue;
+                    }
+                    let expected = match s.mark {
+                        Some(Mark::Revision(id)) => Some(id),
+                        _ => None,
+                    };
+                    if let Err(err) = self.access.write_at(&content, expected) {
+                        log::warn!("写入剪贴板失败：{err}");
+                        continue;
+                    }
+                    s.mark = mark(self.access.as_ref()).ok();
+                    s.empty = false;
+                    for (key, peer) in &mut s.peers {
+                        if key == &dest.key {
+                            peer.done = Some(version);
+                            peer.pending = None;
+                            peer.pull = None;
+                        } else {
+                            peer.changed(None, now, wall)
+                        }
+                    }
+                    Some(Header::Ack { version, base })
+                }
+                Header::Ack { version, base } if version == p.local => {
+                    p.pending = None;
+                    if p.remote
+                        .is_none_or(|r| r.epoch == base.epoch && r.seq <= base.seq)
+                    {
+                        p.remote = Some(base)
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(msg) = reply {
+                let _ = msg.encode(vec![]).and_then(|packet| send(&from, packet));
+            }
+        }
+        for dest in peers.iter().filter(|p| p.online) {
+            let Some(p) = s.peers.get_mut(&dest.key) else {
+                continue;
+            };
+            if p.announce
+                || ((p.pending.is_some() || p.remote.is_none())
+                    && p.last
+                        .is_none_or(|last| now.saturating_duration_since(last) >= RETRY))
+            {
+                let msg = Header::State {
+                    version: p.local,
+                    offer: p.pending.is_some(),
+                    base: p.pending.as_ref().and_then(|c| c.base),
+                };
+                p.announce = msg
+                    .encode(vec![])
+                    .and_then(|packet| send(&dest.to, packet))
+                    .is_err();
+                p.last = Some(now);
+            }
+        }
     }
-
-    fn outbox(&self) -> std::sync::MutexGuard<'_, Outbox> {
-        self.outbox.lock().unwrap_or_else(PoisonError::into_inner)
+    fn observe(&self, s: &mut State, now: Instant, wall: SystemTime) -> Result<()> {
+        let current = mark(self.access.as_ref())?;
+        if s.mark.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        let read = match &current {
+            Mark::Fallback(value) => value.clone(),
+            _ => self.access.read()?,
+        };
+        if mark(self.access.as_ref())? != current {
+            return Err(Error::Clipboard("读取时剪贴板已变化".into()));
+        }
+        let baseline = s.mark.is_none();
+        s.mark = Some(current);
+        s.empty = read == ClipboardRead::Empty;
+        if baseline {
+            return Ok(());
+        }
+        let content = match read {
+            ClipboardRead::Content(c) if c.bytes().len() > MAX_CLIPBOARD_BYTES => {
+                self.notifier.notify("剪贴板过大，未同步");
+                None
+            }
+            ClipboardRead::Content(c) if !c.bytes().is_empty() => Some(Arc::new(c)),
+            _ => None,
+        };
+        for p in s.peers.values_mut() {
+            p.changed(content.clone(), now, wall)
+        }
+        Ok(())
     }
-
-    fn echoes(&self) -> std::sync::MutexGuard<'_, EchoSet> {
-        self.echoes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+impl HandoffParticipant for ClipboardBridge {
+    fn channel(&self) -> ChannelId {
+        ChannelId::CLIPBOARD
+    }
+    fn pack(&self, _: &DeviceId) -> Result<Option<Payload>> {
+        Ok(None)
+    }
+    fn unpack(&self, from: &DeviceId, payload: Payload) -> Result<()> {
+        let header = Header::parse(&payload)?;
+        let mut queue = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        if queue.len() >= 64
+            || queue.iter().map(|p| p.2.len()).sum::<usize>() + payload.data.len()
+                > 2 * MAX_CLIPBOARD_BYTES
+        {
+            return Err(Error::Clipboard("剪贴板接收队列已满".into()));
+        }
+        queue.push_back((from.clone(), header, payload.data));
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
-
-    use baton_core::ports::ClipboardContent;
-    use baton_core::{Error, Result};
-
-    struct FakeAccess {
-        read: Mutex<ClipboardRead>,
-        written: Mutex<Vec<ClipboardContent>>,
+    use std::sync::atomic::{AtomicU64, Ordering};
+    #[derive(Default)]
+    struct Clip {
+        value: Mutex<Option<ClipboardRead>>,
+        seq: AtomicU64,
+        writes: Mutex<Vec<ClipboardContent>>,
     }
-
-    impl FakeAccess {
-        fn content(content: ClipboardContent) -> Arc<Self> {
-            Arc::new(Self {
-                read: Mutex::new(ClipboardRead::Content(content)),
-                written: Mutex::new(Vec::new()),
-            })
+    impl Clip {
+        fn change(&self, c: ClipboardRead) {
+            *self.value.lock().unwrap() = Some(c);
+            self.seq.fetch_add(1, Ordering::SeqCst);
         }
-
-        fn empty() -> Arc<Self> {
-            Arc::new(Self {
-                read: Mutex::new(ClipboardRead::Empty),
-                written: Mutex::new(Vec::new()),
-            })
+        fn copy(&self, v: &str) {
+            self.change(ClipboardRead::Content(ClipboardContent::Text(v.into())))
         }
     }
-
-    impl ClipboardAccess for FakeAccess {
+    impl ClipboardAccess for Clip {
+        fn revision(&self) -> Option<u64> {
+            Some(self.seq.load(Ordering::SeqCst))
+        }
         fn read(&self) -> Result<ClipboardRead> {
-            Ok(self.read.lock().unwrap().clone())
+            Ok(self
+                .value
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(ClipboardRead::Empty))
         }
-
-        fn write(&self, content: &ClipboardContent) -> Result<()> {
-            self.written.lock().unwrap().push(content.clone());
+        fn write(&self, c: &ClipboardContent) -> Result<()> {
+            self.writes.lock().unwrap().push(c.clone());
+            self.change(ClipboardRead::Content(c.clone()));
             Ok(())
         }
     }
-
-    struct Quiet;
-
-    impl Notifier for Quiet {
+    impl Notifier for Clip {
         fn notify(&self, _: &str) {}
     }
-
-    struct Notes(Mutex<Vec<String>>);
-
-    impl Notifier for Notes {
-        fn notify(&self, message: &str) {
-            self.0.lock().unwrap().push(message.to_owned());
+    struct Side {
+        bridge: ClipboardBridge,
+        clip: Arc<Clip>,
+        peer: PeerRef,
+    }
+    impl Side {
+        fn new(peer: &str) -> Self {
+            let clip = Arc::new(Clip::default());
+            let bridge = ClipboardBridge::new(clip.clone(), true, clip.clone());
+            Self {
+                clip,
+                bridge,
+                peer: PeerRef {
+                    key: peer.into(),
+                    to: DeviceId(peer.into()),
+                    online: true,
+                },
+            }
+        }
+        fn step(&self, other: &Self) {
+            self.bridge.tick(std::slice::from_ref(&self.peer), |_, p| {
+                other.bridge.unpack(&other.peer.to, p)
+            });
+        }
+        fn round(&self, other: &Self) {
+            for _ in 0..6 {
+                self.step(other);
+                other.step(self);
+            }
+        }
+        fn offline(&self) {
+            let mut p = self.peer.clone();
+            p.online = false;
+            self.bridge.tick(&[p], |_, _| unreachable!());
+        }
+        fn written(&self) -> Vec<String> {
+            self.clip
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|c| String::from_utf8_lossy(c.bytes()).to_string())
+                .collect()
         }
     }
+    fn pair() -> (Side, Side) {
+        let a = Side::new("win");
+        let b = Side::new("mac");
+        a.round(&b);
+        (a, b)
+    }
+    #[test]
+    fn repeat_is_a_copy_but_write_is_not() {
+        let (a, b) = pair();
+        for v in ["a", "b", "a", "a"] {
+            a.clip.copy(v);
+            a.round(&b)
+        }
+        assert_eq!(b.written(), ["a", "b", "a", "a"]);
+        assert!(a.written().is_empty());
+        assert_eq!(a.bridge.pending(), 0);
+    }
+    #[test]
+    fn latest_only_and_no_replay() {
+        let (a, b) = pair();
+        for v in ["a", "b", "c"] {
+            a.clip.copy(v);
+            a.offline();
+            assert_eq!(a.bridge.pending(), 1)
+        }
+        a.round(&b);
+        a.offline();
+        a.round(&b);
+        assert_eq!(b.written(), ["c"]);
+    }
+    #[test]
+    fn first_online_poll_replaces_the_offline_copy_before_sending() {
+        let (a, b) = pair();
+        a.clip.copy("旧内容");
+        a.offline();
+        b.offline();
+        a.clip.copy("刚复制");
+        a.round(&b);
+        assert_eq!(b.written(), ["刚复制"]);
+        assert_eq!(a.bridge.pending(), 0);
+    }
 
-    fn peer(name: &str, online: bool) -> PeerRef {
-        PeerRef {
-            key: format!("fp-{name}"),
-            to: DeviceId(name.into()),
-            online,
+    #[test]
+    fn conflict_then_recopy() {
+        let (a, b) = pair();
+        a.clip.copy("a");
+        a.offline();
+        b.offline();
+        b.clip.copy("b");
+        a.round(&b);
+        a.offline();
+        b.offline();
+        a.round(&b);
+        assert!(a.written().is_empty() && b.written().is_empty());
+        assert_eq!(a.bridge.pending() + b.bridge.pending(), 0);
+        a.clip.copy("a");
+        a.round(&b);
+        assert_eq!(b.written(), ["a"]);
+    }
+    #[test]
+    fn expiry_and_sleep_do_not_extend_on_retry() {
+        for (elapsed, expected) in [(599, 1), (600, 0), (601, 0)] {
+            let (a, _) = pair();
+            let start = Instant::now();
+            let wall = SystemTime::now();
+            a.clip.copy("a");
+            a.bridge.tick_at(
+                std::slice::from_ref(&a.peer),
+                |_, _| Err(Error::Timeout),
+                start,
+                wall,
+            );
+            a.bridge.tick_at(
+                std::slice::from_ref(&a.peer),
+                |_, _| Ok(()),
+                start + Duration::from_secs(5),
+                wall + Duration::from_secs(elapsed),
+            );
+            assert_eq!(a.bridge.pending(), expected);
         }
     }
-
-    fn bridge(
-        access: Arc<FakeAccess>,
-        enabled: bool,
-        echoes: Arc<Mutex<EchoSet>>,
-    ) -> ClipboardBridge {
-        ClipboardBridge::new(
-            access,
-            Arc::new(AtomicBool::new(enabled)),
-            Arc::new(Quiet),
-            echoes,
-            10,
-        )
-    }
-
     #[test]
-    fn online_copy_sends_immediately() {
-        let access = FakeAccess::content(ClipboardContent::Text("hello".into()));
-        let b = bridge(access, true, Arc::new(Mutex::new(EchoSet::new())));
-        let sent = Mutex::new(Vec::new());
-        b.tick(&[peer("win", true)], |to, payload| {
-            sent.lock().unwrap().push((to.0.clone(), payload.data));
-            Ok(())
-        });
-        assert_eq!(b.pending(), 0);
-        assert_eq!(
-            sent.lock().unwrap().as_slice(),
-            [("win".into(), b"hello".to_vec())]
+    fn invalidation_unpair_and_toggle_drop_pending() {
+        let (a, b) = pair();
+        for v in [
+            ClipboardRead::Sensitive,
+            ClipboardRead::Empty,
+            ClipboardRead::Content(ClipboardContent::ImagePng(vec![0; MAX_CLIPBOARD_BYTES + 1])),
+        ] {
+            a.clip.copy("old");
+            a.offline();
+            a.clip.change(v);
+            a.round(&b);
+            assert_eq!(a.bridge.pending(), 0);
+        }
+        a.clip.copy("old");
+        a.offline();
+        a.bridge.set_enabled(false);
+        a.clip.copy("secret");
+        a.bridge.set_enabled(true);
+        a.round(&b);
+        a.clip.copy("old");
+        a.offline();
+        a.bridge.tick(&[], |_, _| unreachable!());
+        a.round(&b);
+        assert!(b.written().is_empty());
+    }
+    #[test]
+    fn another_copy_invalidates_an_already_prepared_write() {
+        let c = Clip::default();
+        let revision = c.revision();
+        c.copy("本机新值");
+        assert!(
+            c.write_at(&ClipboardContent::Text("旧值".into()), revision)
+                .is_err()
         );
+        assert!(c.writes.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn offline_then_online_flushes_fifo() {
-        let access = FakeAccess::content(ClipboardContent::Text("one".into()));
-        let b = bridge(
-            Arc::clone(&access),
-            true,
-            Arc::new(Mutex::new(EchoSet::new())),
-        );
-        b.tick(&[peer("win", false)], |_, _| unreachable!());
-        *access.read.lock().unwrap() = ClipboardRead::Content(ClipboardContent::Text("two".into()));
-        b.tick(&[peer("win", false)], |_, _| unreachable!());
-        assert_eq!(b.pending(), 2);
-        assert_eq!(b.pending_counts(), [("fp-win".into(), 2)]);
-
-        let sent = Mutex::new(Vec::new());
-        *access.read.lock().unwrap() = ClipboardRead::Empty;
-        b.tick(&[peer("win", true)], |_, payload| {
-            sent.lock().unwrap().push(payload.data);
-            Ok(())
-        });
-        assert_eq!(b.pending(), 0);
-        assert_eq!(
-            sent.lock().unwrap().as_slice(),
-            [b"one".to_vec(), b"two".to_vec()]
-        );
-    }
-
-    #[test]
-    fn does_not_relay_received_content() {
-        let access = FakeAccess::content(ClipboardContent::Text("from-a".into()));
-        let echoes = Arc::new(Mutex::new(EchoSet::new()));
-        echoes.lock().unwrap().remember("text/plain", b"from-a");
-        let b = bridge(access, true, echoes);
-        let sent = AtomicUsize::new(0);
-        b.tick(&[peer("linux", true)], |_, _| {
-            sent.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        });
-        assert_eq!(sent.load(Ordering::SeqCst), 0);
-        assert_eq!(b.pending(), 0);
-    }
-
-    #[test]
-    fn echo_set_blocks_flush_echo() {
-        let access = FakeAccess::content(ClipboardContent::Text("one".into()));
-        let echoes = Arc::new(Mutex::new(EchoSet::new()));
-        let b = bridge(Arc::clone(&access), true, Arc::clone(&echoes));
-        b.tick(&[peer("win", false)], |_, _| unreachable!());
-        *access.read.lock().unwrap() = ClipboardRead::Content(ClipboardContent::Text("two".into()));
-        b.tick(&[peer("win", false)], |_, _| unreachable!());
-
-        echoes.lock().unwrap().remember("text/plain", b"one");
-        *access.read.lock().unwrap() = ClipboardRead::Content(ClipboardContent::Text("one".into()));
-        let sent = Mutex::new(Vec::new());
-        b.tick(&[peer("win", true)], |_, payload| {
-            sent.lock().unwrap().push(payload.data);
-            Ok(())
-        });
-        assert_eq!(
-            sent.lock().unwrap().as_slice(),
-            [b"one".to_vec(), b"two".to_vec()]
-        );
-        b.tick(&[peer("win", true)], |_, _| {
-            panic!("回声不应再发出");
-        });
-    }
-
-    #[test]
-    fn disabled_freezes_outbox() {
-        let access = FakeAccess::content(ClipboardContent::Text("hello".into()));
-        let enabled = Arc::new(AtomicBool::new(false));
-        let b = ClipboardBridge::new(
-            access,
-            Arc::clone(&enabled),
-            Arc::new(Quiet),
-            Arc::new(Mutex::new(EchoSet::new())),
-            10,
-        );
-        b.tick(&[peer("win", false)], |_, _| unreachable!());
-        assert_eq!(b.pending(), 0);
-
-        enabled.store(true, Ordering::SeqCst);
-        b.tick(&[peer("win", false)], |_, _| unreachable!());
-        assert_eq!(b.pending(), 1);
-
-        enabled.store(false, Ordering::SeqCst);
-        b.tick(&[peer("win", true)], |_, _| {
-            panic!("关掉后不得冲刷");
-        });
-        assert_eq!(b.pending(), 1);
-    }
-
-    #[test]
-    fn unpair_drops_box() {
-        let access = FakeAccess::content(ClipboardContent::Text("hello".into()));
-        let b = bridge(access, true, Arc::new(Mutex::new(EchoSet::new())));
-        b.tick(
-            &[peer("win", false), peer("linux", false)],
-            |_, _| unreachable!(),
-        );
-        b.tick(&[peer("linux", false)], |_, _| unreachable!());
-        assert_eq!(b.pending(), 1);
-    }
-
-    #[test]
-    fn send_error_stays_in_box() {
-        let access = FakeAccess::content(ClipboardContent::Text("hello".into()));
-        let b = bridge(access, true, Arc::new(Mutex::new(EchoSet::new())));
-        b.tick(&[peer("win", true)], |_, _| Err(Error::Net("down".into())));
-        assert_eq!(b.pending(), 1);
-    }
-
-    #[test]
-    fn oversized_notifies_once() {
-        let access =
-            FakeAccess::content(ClipboardContent::ImagePng(vec![0; MAX_CLIPBOARD_BYTES + 1]));
-        let notes = Arc::new(Notes(Mutex::new(Vec::new())));
-        let b = ClipboardBridge::new(
-            access,
-            Arc::new(AtomicBool::new(true)),
-            Arc::clone(&notes) as Arc<dyn Notifier>,
-            Arc::new(Mutex::new(EchoSet::new())),
-            10,
-        );
-        b.tick(&[peer("win", true)], |_, _| unreachable!());
-        b.tick(&[peer("win", true)], |_, _| unreachable!());
-        assert_eq!(notes.0.lock().unwrap().as_slice(), ["剪贴板过大，未同步"]);
-        assert_eq!(b.pending(), 0);
-    }
-
-    #[test]
-    fn sensitive_and_empty_are_quiet() {
-        let access = FakeAccess::empty();
-        let notes = Arc::new(Notes(Mutex::new(Vec::new())));
-        let b = ClipboardBridge::new(
-            Arc::clone(&access) as Arc<dyn ClipboardAccess>,
-            Arc::new(AtomicBool::new(true)),
-            Arc::clone(&notes) as Arc<dyn Notifier>,
-            Arc::new(Mutex::new(EchoSet::new())),
-            10,
-        );
-        *access.read.lock().unwrap() = ClipboardRead::Sensitive;
-        b.tick(&[peer("win", true)], |_, _| unreachable!());
-        *access.read.lock().unwrap() = ClipboardRead::Empty;
-        b.tick(&[peer("win", true)], |_, _| unreachable!());
-        assert!(notes.0.lock().unwrap().is_empty());
-        assert_eq!(b.pending(), 0);
+    fn delayed_image_cannot_replace_a_local_copy() {
+        let (a, b) = pair();
+        a.clip
+            .change(ClipboardRead::Content(ClipboardContent::ImagePng(vec![
+                1;
+                1024
+            ])));
+        a.step(&b);
+        b.step(&a);
+        a.step(&b);
+        b.clip.copy("new");
+        b.round(&a);
+        assert!(b.written().is_empty());
+        assert_eq!(a.written(), ["new"]);
     }
 }

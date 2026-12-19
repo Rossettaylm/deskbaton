@@ -23,6 +23,22 @@
 | `baton-agent` | 常驻程序 `deskbaton` |
 | `baton-cli` | 调试工具 `deskbaton-cli` |
 
+## 剪贴板和文件快传
+
+配对后，文字和图片内容实时同步，直接在另一台电脑粘贴。离线只保留最新一次有效复制，10 分钟后丢弃。断线期间两边都复制过时，各自保留本机内容。新版协议为 v7，配对双方需要同时升级。
+
+复制文件或文件夹后打开面板，点「发送到」才会传输。也可以使用访达的「服务」或资源管理器的「发送到」。设备管理在齿轮设置中。文件默认保存在对端下载目录。
+
+终端使用安装目录里的 `deskbaton`。Mac 在 `/Applications/DeskBaton.app/Contents/MacOS/`，Windows 在面板程序同目录。将该目录加入 PATH 或直接用完整路径。保持面板或无界面 agent 运行。
+
+```sh
+deskbaton devices --json
+deskbaton send -- "./报告 1.pdf" ./附件
+deskbaton send --to Windows --wait -- ./附件
+```
+
+默认返回本机任务号，`--wait` 等到对端全部保存才成功。多台电脑时建议脚本传入 `--to`，支持唯一名称和完整指纹。详见[同步规则、单页面板和 Yazi 按键配置](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md)。
+
 ## 文档
 
 - [开源生态调研](docs/research/2026-10-16-kvm-input-switch-landscape.md)
@@ -55,6 +71,8 @@ cargo run -p baton-cli -- --help
 
 本机用 `cargo run -p baton-agent -- --lab` 启动两个隔离的 agent，在另一终端运行 `cargo run -p baton-cli -- debug --lab test`。可用 `status` 查询状态、`quit` 退出。测试会走真实 TLS、双向交棒和文件传输，显示器、电源、剪贴板使用模拟实现。
 
+Mac 开发版运行 `cargo build -p baton-gui -p baton-cli -p baton-agent` 后，用 `python3 scripts/check-macos-send.py` 验证隔离面板快捷发送、重复转发、日志和实际落盘。
+
 Windows 需已登录桌面，Mac 通过已验证主机密钥的 SSH 别名连接（默认 `deskbaton-win`，可设 `DESKBATON_SSH_HOST`）。安装 `cargo-xwin`、LLVM 和 Rust 的 `x86_64-pc-windows-msvc` 目标后，在 Mac 运行
 
 ```bash
@@ -62,7 +80,7 @@ scripts/windows-dev.sh status
 scripts/windows-dev.sh verify
 ```
 
-`verify` 一次完成交叉编译、部署、回环和面板分页测试，也可用 `verify --native` 在 Windows 编译。初始没有测试实例时会自动退出临时面板。已有测试实例时，成功保留新版本运行，失败尝试恢复原版本。若要截图或逐步排查，可分步执行
+`verify` 一次完成交叉编译、部署、回环、CLI 送达和单页面板测试，也可用 `verify --native` 在 Windows 编译。初始没有测试实例时会自动退出临时面板。已有测试实例时，成功保留新版本运行，失败尝试恢复原版本。若要截图或逐步排查，可分步执行
 
 ```bash
 scripts/windows-dev.sh deploy

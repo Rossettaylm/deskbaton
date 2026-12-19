@@ -16,7 +16,7 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $taskName = 'DeskBaton-Lab-' + $identity.User.Value
 $slots = Join-Path $root 'slots'
 $marker = Join-Path $root 'current.txt'
-$names = @('deskbaton-cli.exe','deskbaton-gui.exe')
+$names = @('deskbaton-cli.exe','deskbaton-gui.exe','deskbaton.exe')
 
 function Get-LabProcess([string]$Slot) {
     $expected = Join-Path $Slot 'deskbaton-gui.exe'
@@ -109,7 +109,7 @@ function Build-LabPanel([string]$Source) {
     $env:RUSTC = $compiler
     Push-Location $Source
     try {
-        & (Join-Path $toolchain 'cargo.exe') build --locked -p baton-gui -p baton-cli
+        & (Join-Path $toolchain 'cargo.exe') build --locked -p baton-gui -p baton-cli -p baton-agent
         if ($LASTEXITCODE -ne 0) { throw 'Windows 编译失败，检查 rustup toolchain list 或改用 CI 产物' }
     } finally {
         Pop-Location
@@ -132,7 +132,21 @@ function Test-LabPanel([string]$Slot) {
     }
     $after = Get-LabStatus $Slot
     if ($after.state.state -ne 'holding' -or -not $after.peers[0].online) { throw '回归后持棒或连接异常' }
-    $result | Add-Member -NotePropertyName tabs -NotePropertyValue 3
+    $result | Add-Member -NotePropertyName views -NotePropertyValue 3
+    $sender = Join-Path $Slot 'deskbaton.exe'
+    if (Test-Path $sender) {
+        $peers = & $sender --lab devices --json | ConvertFrom-Json
+        if ($LASTEXITCODE -or $peers.name -ne 'Lab-Peer') { throw '设备列表异常' }
+        $fixture = Join-Path $Slot ('发送 样本-' + [guid]::NewGuid().ToString('N') + '.txt')
+        try {
+            Set-Content -LiteralPath $fixture -Value 'DeskBaton CLI' -Encoding UTF8
+            & $sender --lab send --to Lab-Peer --wait -- $fixture | Out-Null
+            if ($LASTEXITCODE) { throw '命令行发送未送达' }
+            $result | Add-Member -NotePropertyName cli -NotePropertyValue $true
+        } finally {
+            Remove-Item -LiteralPath $fixture -ErrorAction SilentlyContinue
+        }
+    }
     $result | ConvertTo-Json -Compress
 }
 

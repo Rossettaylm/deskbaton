@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+uint64_t deskbaton_clipboard_revision(void);
+
 /* 返回值约定：0 成功，负数为错误码。 */
 #define DESKBATON_OK 0
 #define DESKBATON_ERR_UNIMPLEMENTED (-1)

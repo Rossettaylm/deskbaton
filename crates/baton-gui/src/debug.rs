@@ -53,6 +53,23 @@ pub fn start(app: &AppHandle) -> Result<()> {
                 crate::hide_panel(&handle);
                 Ok(json!({"visible":panel(&handle)?.is_visible().map_err(ui_error)?}))
             }
+            Action::Test if lab_mode() => {
+                let mut result = handle
+                    .state::<AgentSlot>()
+                    .with_agent(|a| a.debug(Action::Test))
+                    .ok_or_else(|| ui_error("agent 不可用"))??;
+                let test = quick_send(&handle);
+                handle
+                    .state::<crate::files::FilesUi>()
+                    .lab_selection
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                crate::hide_panel(&handle);
+                test?;
+                result["quick_send"] = json!(true);
+                Ok(result)
+            }
             Action::Screenshot if lab_mode() => capture(&panel(&handle)?),
             Action::Quit if lab_mode() => {
                 handle.exit(0);
@@ -77,6 +94,82 @@ pub fn stop(app: &AppHandle) {
     }
 }
 
+/// 使用隔离文件选择走实际 WebView 和命令，检查连续点击只送达一批。
+fn quick_send(app: &AppHandle) -> Result<()> {
+    static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let revision = REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = tempfile::tempdir().map_err(ui_error)?;
+    let name = format!("面板 联调-{revision}.bin");
+    let path = dir.path().join(&name);
+    std::fs::write(&path, b"DeskBaton").map_err(ui_error)?;
+    *app.state::<crate::files::FilesUi>()
+        .lab_selection
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((revision, vec![path]));
+    let window = panel(app)?;
+    crate::hide_panel(app);
+    show(app, &window, Tab::Handoff)?;
+    let slot = app.state::<AgentSlot>();
+    let files = slot
+        .files
+        .as_ref()
+        .ok_or_else(|| ui_error("文件服务不可用"))?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut clicked = false;
+    while Instant::now() < deadline {
+        if !clicked {
+            let (tx, rx) = mpsc::channel();
+            window
+                .eval_with_callback(
+                    r#"(() => {
+              const btn = document.querySelector('#transfers .quick .primary');
+              if (!btn || !btn.offsetWidth || !btn.textContent.includes('Lab-Peer')) return false;
+              btn.click(); btn.click(); return true;
+            })()"#,
+                    move |v| {
+                        let _ = tx.send(v);
+                    },
+                )
+                .map_err(ui_error)?;
+            clicked = rx
+                .recv_timeout(Duration::from_secs(1))
+                .is_ok_and(|v| v == "true");
+        } else {
+            let sessions = files.snapshot();
+            let mut matching = sessions.iter().filter(|s| s.summary.names.contains(&name));
+            if let Some(s) = matching.next()
+                && matches!(
+                    s.phase,
+                    baton_core::files::Phase::Done {
+                        received: 1,
+                        failed: 0
+                    }
+                )
+            {
+                if matching.next().is_some() {
+                    return Err(ui_error("重复发送"));
+                }
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let (tx, rx) = mpsc::channel();
+    window
+        .eval_with_callback(
+            "['status','transfers'].map(id=>document.getElementById(id)?.innerText)",
+            move |v| {
+                let _ = tx.send(v);
+            },
+        )
+        .map_err(ui_error)?;
+    let detail = rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+    Err(ui_error(format!(
+        "快捷发送超时，点击 {clicked}，界面 {detail}，任务 {:?}",
+        files.snapshot()
+    )))
+}
+
 fn panel(app: &AppHandle) -> Result<WebviewWindow> {
     app.get_webview_window(PANEL)
         .ok_or(Error::Unsupported("面板未就绪"))
@@ -96,12 +189,14 @@ fn show(app: &AppHandle, window: &WebviewWindow, tab: Tab) -> Result<()> {
         r#"(() => {{
         const panel = document.getElementById('panel');
         if (!panel?.classList.contains('reveal')) return false;
-        const button = document.getElementById('tab-{id}');
-        if (button.getAttribute('aria-selected') !== 'true') button.click();
-        return !document.getElementById('pane-{id}').hidden
-            && button.getAttribute('aria-selected') === 'true'
-            && button.getBoundingClientRect().width > 0
-            && getComputedStyle(button.parentElement).opacity === '1'
+        const home = document.getElementById('home');
+        const manage = document.getElementById('manage');
+        const settings = '{id}' !== 'handoff';
+        if (home.hidden !== settings) document.getElementById(settings ? 'gear' : 'back').click();
+        if (settings && manage.open !== ('{id}' === 'devices')) manage.querySelector('summary').click();
+        return home.hidden === settings
+            && (!settings || manage.open === ('{id}' === 'devices'))
+            && panel.getBoundingClientRect().width > 0
             && document.fonts.status === 'loaded'
             && !panel.getAnimations({{subtree:true}}).some(animation =>
                 animation.animationName === 'rise' && animation.playState !== 'finished');

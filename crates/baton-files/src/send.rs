@@ -16,6 +16,9 @@ pub(crate) fn upload(inner: &Inner, key: &Key, token: &str, sources: &[Source]) 
     let (peer, id) = key;
     let result = (|| -> Result<bool> {
         let upload = inner.link.open_upload(peer, *id, token)?;
+        if inner.is_canceled(key) {
+            return Ok(false);
+        }
         upload.send(FileFrame::Manifest(
             sources.iter().map(|s| s.entry.clone()).collect(),
         ))?;

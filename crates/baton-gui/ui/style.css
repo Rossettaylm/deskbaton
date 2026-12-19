@@ -665,8 +665,6 @@ button { font: inherit; color: inherit; }
   to { transform: translateX(380%); }
 }
 
-.menu.ctx { top: 0; right: auto; min-width: 160px; z-index: 10; }
-
 .pref-actions { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 62%; }
 .pref .btn.path {
   min-width: 0;

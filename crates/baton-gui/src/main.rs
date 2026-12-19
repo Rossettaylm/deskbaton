@@ -142,16 +142,20 @@ fn init_logger() {
     }
 }
 
+struct DispatchServer(std::sync::Mutex<Option<baton_agent::control::Server>>);
+
 fn main() -> ExitCode {
-    init_logger();
     let mut context = tauri::generate_context!();
     if debug::lab_mode() {
         context.config_mut().identifier.push_str(".lab");
     }
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             match files::send_args(&argv) {
-                Some(paths) => files::request_send(app, paths),
+                Some(paths) => {
+                    let cwd = std::path::Path::new(&cwd);
+                    files::request_send(app, paths.into_iter().map(|p| cwd.join(p)).collect());
+                }
                 None => show_panel(app),
             }
         }))
@@ -170,6 +174,7 @@ fn main() -> ExitCode {
             commands::fit_panel,
             commands::host_platform,
             commands::quit,
+            commands::hide_panel,
             commands::app_version,
             devices::agent_status,
             devices::list_devices,
@@ -191,7 +196,6 @@ fn main() -> ExitCode {
             update::check_update,
             update::install_update,
             files::file_sessions,
-            files::pick_and_send,
             files::accept_file,
             files::reject_file,
             files::cancel_file,
@@ -206,6 +210,7 @@ fn main() -> ExitCode {
             files::set_receive_dir,
         ])
         .setup(|app| {
+            init_logger();
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             build_tray(app.handle())?;
@@ -225,6 +230,12 @@ fn main() -> ExitCode {
             app.manage(update::UpdateSlot::new());
             app.manage(AgentSlot::start(app.handle()));
             debug::start(app.handle())?;
+            if let Some(result)=app.state::<AgentSlot>().with_agent(|a|baton_agent::dispatch::start(a,debug::lab_mode())){
+                match result{
+                    Ok(server)=>{app.manage(DispatchServer(std::sync::Mutex::new(Some(server))));},
+                    Err(e)=>log::warn!("未启动文件命令接口：{e}"),
+                }
+            }
             #[cfg(target_os = "macos")]
             if !debug::lab_mode() {
                 files::register_service(app.handle());
@@ -261,6 +272,13 @@ fn main() -> ExitCode {
         Ok(app) => {
             app.run(|app, event| {
                 if let RunEvent::Exit = event {
+                    if let Some(server) = app.try_state::<DispatchServer>() {
+                        server
+                            .0
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take();
+                    }
                     debug::stop(app);
                     if let Some(panel) = app.try_state::<Arc<commands::Panel>>() {
                         panel.restore_levels();

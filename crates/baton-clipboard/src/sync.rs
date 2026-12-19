@@ -1,227 +1,108 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-
-use baton_core::channel::ChannelId;
-use baton_core::ids::DeviceId;
-use baton_core::participant::{HandoffParticipant, Payload};
-use baton_core::ports::{ClipboardAccess, ClipboardContent, Notifier};
+//! v7 剪贴板元数据位于 Begin.format，只有 Data 带正文。
+use baton_core::participant::Payload;
+use baton_core::ports::ClipboardContent;
 use baton_core::{Error, Result};
+use serde::{Deserialize, Serialize};
 
-use crate::echo::EchoSet;
-
-/// 超过这个大小就不带，并提示用户。
 pub const MAX_CLIPBOARD_BYTES: usize = 32 * 1024 * 1024;
 
-/// 接收对端剪贴板并写入系统；交棒时不再打包。
-pub struct ClipboardSync {
-    access: Arc<dyn ClipboardAccess>,
-    enabled: Arc<AtomicBool>,
-    notifier: Arc<dyn Notifier>,
-    echoes: Arc<Mutex<EchoSet>>,
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Version {
+    pub epoch: u64,
+    pub seq: u64,
 }
 
-impl ClipboardSync {
-    pub fn new(
-        access: Arc<dyn ClipboardAccess>,
-        enabled: Arc<AtomicBool>,
-        notifier: Arc<dyn Notifier>,
-        echoes: Arc<Mutex<EchoSet>>,
-    ) -> Self {
-        Self {
-            access,
-            enabled,
-            notifier,
-            echoes,
-        }
-    }
-
-    fn echoes(&self) -> std::sync::MutexGuard<'_, EchoSet> {
-        self.echoes.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Header {
+    State {
+        version: Version,
+        offer: bool,
+        base: Option<Version>,
+    },
+    Pull {
+        version: Version,
+        base: Version,
+    },
+    Data {
+        version: Version,
+        base: Version,
+        mime: String,
+    },
+    Ack {
+        version: Version,
+        base: Version,
+    },
 }
 
-fn decode(payload: Payload) -> Result<Option<ClipboardContent>> {
-    match payload.format.as_str() {
-        "text/plain" => {
-            let text = String::from_utf8(payload.data)
-                .map_err(|e| Error::Clipboard(format!("文本不是 UTF-8：{e}")))?;
-            Ok(Some(ClipboardContent::Text(text)))
+impl Header {
+    pub fn encode(&self, data: Vec<u8>) -> Result<Payload> {
+        let format = serde_json::to_string(self).map_err(|e| Error::Clipboard(e.to_string()))?;
+        Ok(Payload { format, data })
+    }
+    pub fn parse(p: &Payload) -> Result<Self> {
+        if p.format.len() > 512 || p.data.len() > MAX_CLIPBOARD_BYTES {
+            return Err(Error::Clipboard("剪贴板数据过大".into()));
         }
-        "image/png" => Ok(Some(ClipboardContent::ImagePng(payload.data))),
-        other => {
-            log::warn!("不认识的剪贴板格式：{other}");
-            Ok(None)
+        let header: Self = serde_json::from_str(&p.format)
+            .map_err(|_| Error::Clipboard("剪贴板标头无效".into()))?;
+        if matches!(header, Self::Data { .. }) == p.data.is_empty() {
+            return Err(Error::Clipboard("剪贴板正文无效".into()));
         }
+        Ok(header)
     }
 }
-
-impl HandoffParticipant for ClipboardSync {
-    fn channel(&self) -> ChannelId {
-        ChannelId::CLIPBOARD
-    }
-
-    fn pack(&self, _: &DeviceId) -> Result<Option<Payload>> {
-        Ok(None)
-    }
-
-    fn unpack(&self, _: &DeviceId, payload: Payload) -> Result<()> {
-        if !self.enabled.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let Some(content) = decode(payload)? else {
-            return Ok(());
-        };
-        if content.bytes().len() > MAX_CLIPBOARD_BYTES {
-            self.notifier.notify("剪贴板过大，未同步");
-            return Ok(());
-        }
-        self.echoes().remember(content.format(), content.bytes());
-        if let Err(e) = self.access.write(&content) {
-            self.notifier.notify("未能写入剪贴板");
-            return Err(e);
-        }
-        Ok(())
+pub(crate) fn decode(mime: &str, data: Vec<u8>) -> Result<ClipboardContent> {
+    match mime {
+        "text/plain" => String::from_utf8(data)
+            .map(ClipboardContent::Text)
+            .map_err(|_| Error::Clipboard("无效的文本".into())),
+        "image/png" => Ok(ClipboardContent::ImagePng(data)),
+        _ => Err(Error::Clipboard("未知剪贴板格式".into())),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    use baton_core::ids::DeviceId;
-    use baton_core::ports::ClipboardRead;
-
-    struct FakeAccess {
-        read: Mutex<ClipboardRead>,
-        written: Mutex<Vec<ClipboardContent>>,
-    }
-
-    impl FakeAccess {
-        fn content(content: ClipboardContent) -> Arc<Self> {
-            Self::read(ClipboardRead::Content(content))
-        }
-
-        fn read(read: ClipboardRead) -> Arc<Self> {
-            Arc::new(Self {
-                read: Mutex::new(read),
-                written: Mutex::new(Vec::new()),
-            })
-        }
-    }
-
-    impl ClipboardAccess for FakeAccess {
-        fn read(&self) -> Result<ClipboardRead> {
-            Ok(self.read.lock().unwrap().clone())
-        }
-
-        fn write(&self, content: &ClipboardContent) -> Result<()> {
-            self.written.lock().unwrap().push(content.clone());
-            Ok(())
-        }
-    }
-
-    struct Notes(Mutex<Vec<String>>);
-
-    impl Notifier for Notes {
-        fn notify(&self, message: &str) {
-            self.0.lock().unwrap().push(message.to_owned());
-        }
-    }
-
-    fn peer() -> DeviceId {
-        DeviceId("win".into())
-    }
-
-    fn sync(access: Arc<FakeAccess>) -> (ClipboardSync, Arc<Notes>, Arc<Mutex<EchoSet>>) {
-        let notes = Arc::new(Notes(Mutex::new(Vec::new())));
-        let echoes = Arc::new(Mutex::new(EchoSet::new()));
-        let sync = ClipboardSync::new(
-            access,
-            Arc::new(AtomicBool::new(true)),
-            Arc::clone(&notes) as Arc<dyn Notifier>,
-            Arc::clone(&echoes),
-        );
-        (sync, notes, echoes)
-    }
-
     #[test]
-    fn pack_is_always_none() {
-        let access = FakeAccess::content(ClipboardContent::Text("hello".into()));
-        let (sync, _, _) = sync(access);
-        assert_eq!(sync.pack(&peer()).unwrap(), None);
-    }
-
-    #[test]
-    fn disabled_does_not_unpack() {
-        let access = FakeAccess::content(ClipboardContent::Text("hello".into()));
-        let notes = Arc::new(Notes(Mutex::new(Vec::new())));
-        let sync = ClipboardSync::new(
-            Arc::clone(&access) as Arc<dyn ClipboardAccess>,
-            Arc::new(AtomicBool::new(false)),
-            Arc::clone(&notes) as Arc<dyn Notifier>,
-            Arc::new(Mutex::new(EchoSet::new())),
-        );
-        assert_eq!(sync.pack(&peer()).unwrap(), None);
-        sync.unpack(
-            &peer(),
-            Payload {
-                format: "text/plain".into(),
-                data: b"from-peer".to_vec(),
-            },
-        )
-        .unwrap();
-        assert!(access.written.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn unpack_writes_and_remembers_echo() {
-        let access = FakeAccess::read(ClipboardRead::Empty);
-        let (sync, _, echoes) = sync(Arc::clone(&access));
-        sync.unpack(
-            &peer(),
-            Payload {
-                format: "text/plain".into(),
-                data: b"from-peer".to_vec(),
-            },
-        )
-        .unwrap();
+    fn v7_stable_metadata() {
+        assert_eq!(baton_core::protocol::PROTOCOL_VERSION, 7);
+        let v = Version { epoch: 1, seq: 2 };
+        let h = Header::State {
+            version: v,
+            offer: true,
+            base: None,
+        };
+        let p = h.encode(vec![]).unwrap();
         assert_eq!(
-            access.written.lock().unwrap().as_slice(),
-            [ClipboardContent::Text("from-peer".into())]
+            p.format,
+            r#"{"op":"state","version":{"epoch":1,"seq":2},"offer":true,"base":null}"#
         );
-        assert!(echoes.lock().unwrap().contains("text/plain", b"from-peer"));
-    }
-
-    #[test]
-    fn unpack_ignores_unknown_format() {
-        let access = FakeAccess::read(ClipboardRead::Empty);
-        let (sync, notes, _) = sync(Arc::clone(&access));
-        sync.unpack(
-            &peer(),
-            Payload {
-                format: "video/mp4".into(),
-                data: vec![0, 1],
+        assert_eq!(Header::parse(&p).unwrap(), h);
+        for h in [
+            Header::Pull {
+                version: v,
+                base: v,
             },
-        )
-        .unwrap();
-        assert!(access.written.lock().unwrap().is_empty());
-        assert!(notes.0.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn unpack_skips_oversized_and_notifies() {
-        let access = FakeAccess::read(ClipboardRead::Empty);
-        let (sync, notes, _) = sync(Arc::clone(&access));
-        sync.unpack(
-            &peer(),
-            Payload {
-                format: "image/png".into(),
-                data: vec![0; MAX_CLIPBOARD_BYTES + 1],
+            Header::Ack {
+                version: v,
+                base: v,
             },
-        )
-        .unwrap();
-        assert!(access.written.lock().unwrap().is_empty());
-        assert_eq!(notes.0.lock().unwrap().as_slice(), ["剪贴板过大，未同步"]);
+            Header::Data {
+                version: v,
+                base: v,
+                mime: "text/plain".into(),
+            },
+        ] {
+            let p = h
+                .encode(if matches!(h, Header::Data { .. }) {
+                    vec![1]
+                } else {
+                    vec![]
+                })
+                .unwrap();
+            assert_eq!(Header::parse(&p).unwrap(), h);
+        }
     }
 }

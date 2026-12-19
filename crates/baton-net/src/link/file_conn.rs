@@ -1,4 +1,4 @@
-//! 文件连接的两端：拨号方出示 `file_hello` 后只写数据；被拨方校验已配对后把帧交给文件会话。
+//! 文件独立 TLS 连接沿控制连接的拨号方向建立，首帧区分上传和下载。
 //! 这条连接不登记为对端连接，不参与上线、离线判定。
 
 use std::net::SocketAddr;
@@ -9,7 +9,7 @@ use baton_core::files::SessionId;
 use baton_core::protocol::{Message, PROTOCOL_VERSION};
 use baton_core::{Error, Result};
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -26,17 +26,45 @@ const FILE_IDLE: Duration = Duration::from_secs(30);
 /// 两端之间缓冲的帧数，约 4 MiB。
 const IN_FLIGHT: usize = 16;
 
-/// 被拨方：首帧已确认为 `file_hello`。
+pub(super) struct PendingPull {
+    pub fingerprint: Fingerprint,
+    pub token: String,
+    pub tx: std::sync::mpsc::Sender<FileUpload>,
+}
 pub(super) async fn serve_incoming<S>(
     shared: Arc<Shared>,
-    mut stream: S,
-    mut buf: Vec<u8>,
+    stream: S,
+    buf: Vec<u8>,
     peer_fp: Fingerprint,
     hello: Message,
 ) -> Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    if let Message::FilePullHello {
+        protocol_version: PROTOCOL_VERSION,
+        session_id,
+        token,
+    } = hello
+    {
+        let peer = shared
+            .store
+            .find(&peer_fp)
+            .ok_or_else(|| Error::Net("文件回拨设备未配对".into()))?
+            .device_id();
+        let key = (peer.clone(), session_id);
+        let mut pulls = super::lock(&shared.pulls);
+        if shared.is_connected(&peer)
+            && pulls
+                .get(&key)
+                .is_some_and(|p| p.fingerprint == peer_fp && p.token == token)
+            && let Some(p) = pulls.remove(&key)
+        {
+            let _ = p.tx.send(writer(stream));
+            return Ok(());
+        }
+        return Err(Error::Net("文件回拨令牌无效".into()));
+    }
     let Message::FileHello {
         protocol_version,
         session_id,
@@ -60,6 +88,14 @@ where
         .ok_or_else(|| Error::Net("本机不接收文件".into()))?;
     let (tx, rx) = mpsc::channel(IN_FLIGHT);
     handler.incoming(peer.device_id(), session_id, token, FileDownload { rx });
+    reader(stream, buf, tx).await
+}
+
+async fn reader<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    mut buf: Vec<u8>,
+    tx: mpsc::Sender<Result<FileFrame>>,
+) -> Result<()> {
     loop {
         let read = timeout(FILE_IDLE, read_frame(&mut stream, &mut buf)).await;
         let item = match read {
@@ -74,8 +110,13 @@ where
                 | FileFrame::Chunk(_)
                 | FileFrame::End { .. })
         );
+        let complete = matches!(item, Ok(FileFrame::Done));
         if tx.send(item).await.is_err() || end {
-            let _ = stream.shutdown().await;
+            // 读完发送方紧跟 Done 的 close_notify，避免 Windows 将未读数据视为连接中止。
+            if complete {
+                let _ = timeout(FILE_IDLE, stream.read(&mut [0])).await;
+            }
+            let _ = timeout(FILE_IDLE, stream.shutdown()).await;
             return Ok(());
         }
     }
@@ -89,20 +130,7 @@ pub(super) async fn dial(
     session_id: SessionId,
     token: &str,
 ) -> Result<FileUpload> {
-    let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
-        .await
-        .map_err(|_| Error::Net(format!("连接 {addr} 超时")))?
-        .map_err(io)?;
-    let _ = tcp.set_nodelay(true);
-    let connector = TlsConnector::from(Arc::clone(&shared.identity.client));
-    let name = ServerName::try_from(auth::SERVER_NAME).map_err(|e| Error::Net(e.to_string()))?;
-    let mut tls = timeout(HANDSHAKE_TIMEOUT, connector.connect(name, tcp))
-        .await
-        .map_err(|_| Error::Net("TLS 握手超时".into()))?
-        .map_err(io)?;
-    if peer_fingerprint(tls.get_ref().1.peer_certificates())? != expect_fp {
-        return Err(Error::Net("文件连接的对端与已配对设备不符".into()));
-    }
+    let mut tls = connect(shared, addr, expect_fp).await?;
     write_frame(
         &mut tls,
         &Message::FileHello {
@@ -112,6 +140,10 @@ pub(super) async fn dial(
         },
     )
     .await?;
+    Ok(writer(tls))
+}
+
+fn writer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut tls: S) -> FileUpload {
     let (tx, mut rx) = mpsc::channel::<Vec<crate::frame::Frame>>(IN_FLIGHT);
     let (done_tx, done) = std::sync::mpsc::channel();
     tokio::spawn(async move {
@@ -124,12 +156,67 @@ pub(super) async fn dial(
                         .map_err(io)?;
                 }
             }
-            tls.flush().await.map_err(io)?;
-            tls.shutdown().await.map_err(io)
+            // Windows 在仍有未读 TLS 数据时关闭套接字，可能丢掉尚未送达的尾部。
+            // 半关闭写端后等对端读完并关闭，最终保存结果仍走控制连接。
+            timeout(FILE_IDLE, async {
+                tls.flush().await.map_err(io)?;
+                tls.shutdown().await.map_err(io)?;
+                match tls.read(&mut [0]).await.map_err(io)? {
+                    0 => Ok(()),
+                    _ => Err(Error::Net("上传连接收到意外数据".into())),
+                }
+            })
+            .await
+            .map_err(|_| Error::Net("等待文件连接关闭超时".into()))?
         }
         .await;
         rx.close();
         let _ = done_tx.send(result);
     });
-    Ok(FileUpload { tx, done })
+    FileUpload { tx, done }
+}
+
+async fn connect(
+    shared: Arc<Shared>,
+    addr: SocketAddr,
+    expect_fp: Fingerprint,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| Error::Net(format!("连接 {addr} 超时")))?
+        .map_err(io)?;
+    let _ = tcp.set_nodelay(true);
+    let connector = TlsConnector::from(Arc::clone(&shared.identity.client));
+    let name = ServerName::try_from(auth::SERVER_NAME).map_err(|e| Error::Net(e.to_string()))?;
+    let tls = timeout(HANDSHAKE_TIMEOUT, connector.connect(name, tcp))
+        .await
+        .map_err(|_| Error::Net("TLS 握手超时".into()))?
+        .map_err(io)?;
+    if peer_fingerprint(tls.get_ref().1.peer_certificates())? != expect_fp {
+        return Err(Error::Net("文件连接的对端与已配对设备不符".into()));
+    }
+
+    Ok(tls)
+}
+
+pub(super) async fn pull(
+    shared: Arc<Shared>,
+    addr: SocketAddr,
+    fp: Fingerprint,
+    session_id: SessionId,
+    token: String,
+) -> Result<FileDownload> {
+    let mut tls = connect(shared, addr, fp).await?;
+    write_frame(
+        &mut tls,
+        &Message::FilePullHello {
+            protocol_version: PROTOCOL_VERSION,
+            session_id,
+            token,
+        },
+    )
+    .await?;
+    let (tx, rx) = mpsc::channel(IN_FLIGHT);
+    tokio::spawn(reader(tls, Vec::new(), tx));
+    Ok(FileDownload { rx })
 }

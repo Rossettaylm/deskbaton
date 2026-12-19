@@ -1,0 +1,55 @@
+#!/bin/bash
+set -eu
+
+usage() {
+  printf '%s\n' '用法：deskbaton-send [--lab] [--] 文件或目录 ...' \
+    '通过 Mac 安装版 DeskBaton 提交，送达结果请查看面板。' \
+    '仅在隔离测试面板运行时使用 --lab。'
+}
+
+args=(--send)
+if [[ "${1-}" == --lab ]]; then
+  args=(--lab --send)
+  shift
+fi
+case "${1-}" in
+  -h|--help) usage; exit 0 ;;
+  --) shift ;;
+  -*) usage >&2; exit 2 ;;
+esac
+if (( $# == 0 )); then
+  usage >&2
+  exit 2
+fi
+
+app=/Applications/DeskBaton.app/Contents/MacOS/deskbaton-gui
+if [[ -x "${app%-gui}" ]]; then
+  if [[ "${args[0]}" == --lab ]]; then exec "${app%-gui}" --lab send -- "$@"; fi
+  exec "${app%-gui}" send -- "$@"
+fi
+if [[ ! -x "$app" ]]; then
+  printf '%s\n' '未找到 /Applications/DeskBaton.app，请先安装 DeskBaton。' >&2
+  exit 1
+fi
+
+paths=()
+for item in "$@"; do
+  if [[ -z "$item" || ! -r "$item" || ( ! -f "$item" && ! -d "$item" ) ]]; then
+    printf '无法发送文件或目录：%s\n' "$item" >&2
+    exit 2
+  fi
+  # 已运行的面板不一定与当前终端处于同一工作目录。
+  while [[ "$item" != / && "$item" == */ ]]; do item=${item%/}; done
+  if [[ -L "$item" || "$item" -ef / ]]; then
+    printf '不支持根目录或符号链接：%s\n' "$item" >&2
+    exit 2
+  fi
+  [[ "$item" = /* ]] || item="$PWD/$item"
+  if [[ "$item" == */.. || "$item" == */. ]]; then
+    item=$(cd -P -- "$item" && printf '%s.' "$PWD") || exit 2
+    item=${item%.}
+  fi
+  paths+=("$item")
+done
+
+"$app" "${args[@]}" "${paths[@]}" </dev/null >/dev/null 2>&1 &

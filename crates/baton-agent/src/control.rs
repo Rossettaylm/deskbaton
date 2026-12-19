@@ -235,7 +235,11 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn poll(session: &Path, handler: &impl Fn(Action) -> Result<Value>) -> Result<()> {
+fn poll<T: serde::de::DeserializeOwned>(
+    session: &Path,
+    limit: u64,
+    handler: &impl Fn(T) -> Result<Value>,
+) -> Result<()> {
     for entry in fs::read_dir(session).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         if !entry.file_type().map_err(io_error)?.is_dir()
@@ -256,12 +260,12 @@ fn poll(session: &Path, handler: &impl Fn(Action) -> Result<Value>) -> Result<()
             .is_ok_and(|age| age < Duration::from_secs(5));
         let mut bytes = Vec::new();
         Read::by_ref(&mut file)
-            .take(MAX_REQUEST + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)
             .map_err(io_error)?;
         drop(file);
         fs::remove_file(request).map_err(io_error)?;
-        let result = if fresh && bytes.len() as u64 <= MAX_REQUEST {
+        let result = if fresh && bytes.len() as u64 <= limit {
             serde_json::from_slice(&bytes)
                 .map_err(|err| Error::Config(err.to_string()))
                 .and_then(handler)
@@ -293,6 +297,14 @@ impl Server {
         dir: &Path,
         handler: impl Fn(Action) -> Result<Value> + Send + 'static,
     ) -> Result<Self> {
+        Self::serve(dir, MAX_REQUEST, handler)
+    }
+
+    pub(crate) fn serve<T: serde::de::DeserializeOwned>(
+        dir: &Path,
+        limit: u64,
+        handler: impl Fn(T) -> Result<Value> + Send + 'static,
+    ) -> Result<Self> {
         fs::create_dir_all(dir).map_err(io_error)?;
         let guard = File::create(dir.join("server.lock")).map_err(io_error)?;
         guard
@@ -319,7 +331,7 @@ impl Server {
             .spawn(move || {
                 let _guard = guard;
                 while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(TICK) {
-                    if let Err(err) = poll(session.path(), &handler) {
+                    if let Err(err) = poll(session.path(), limit, &handler) {
                         log::warn!("{err}");
                     }
                 }
@@ -343,6 +355,15 @@ impl Drop for Server {
 }
 
 pub fn request(dir: &Path, action: Action) -> Result<Value> {
+    let timeout = if matches!(action, Action::Test) {
+        55
+    } else {
+        12
+    };
+    call(dir, action, timeout)
+}
+
+pub(crate) fn call(dir: &Path, action: impl Serialize, timeout: u64) -> Result<Value> {
     let name = fs::read_to_string(dir.join("active"))
         .map_err(|_| Error::Config("找不到调试实例，请用 --lab 或 --debug-control 启动".into()))?;
     if !name.starts_with("session-") || !name[8..].bytes().all(|byte| byte.is_ascii_alphanumeric())
@@ -355,12 +376,7 @@ pub fn request(dir: &Path, action: Action) -> Result<Value> {
         .map_err(io_error)?;
     let body = serde_json::to_vec(&action).map_err(|err| Error::Config(err.to_string()))?;
     publish(&call.path().join("request"), &body)?;
-    let deadline = Instant::now()
-        + Duration::from_secs(if matches!(action, Action::Test) {
-            55
-        } else {
-            12
-        });
+    let deadline = Instant::now() + Duration::from_secs(timeout);
     loop {
         match fs::read(call.path().join("reply")) {
             Ok(bytes) => {
@@ -406,7 +422,7 @@ mod tests {
                     .unwrap();
             }
             let invoked = std::cell::Cell::new(false);
-            poll(dir.path(), &|_| {
+            poll(dir.path(), MAX_REQUEST, &|_: Action| {
                 invoked.set(true);
                 Ok(Value::Null)
             })

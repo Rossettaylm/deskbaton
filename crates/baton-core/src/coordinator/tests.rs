@@ -322,6 +322,8 @@ fn kinds(messages: &[Message]) -> Vec<&'static str> {
             | Message::FileReject { .. }
             | Message::FileCancel { .. }
             | Message::FileResult { .. }
+            | Message::FilePull { .. }
+            | Message::FilePullHello { .. }
             | Message::FileHello { .. } => "file",
         })
         .collect()

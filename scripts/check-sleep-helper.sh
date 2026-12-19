@@ -18,4 +18,5 @@ plutil -lint "$plist"
 [[ $(/usr/libexec/PlistBuddy -c "Print :MachServices:$label" "$plist") == true ]]
 [[ -x "$app/$helper" && -s "$app/$helper" ]]
 codesign --verify --deep --strict "$app"
+"$app/Contents/MacOS/deskbaton" send --help >/dev/null
 echo "睡眠助手、注册文件及应用签名检查通过"

@@ -39,7 +39,9 @@
 - [x] `baton-clipboard`：`ClipboardAccess`（clipboard-rs）+ `ClipboardSync`，防回传、超限跳过、敏感标记跳过；本机开关写入 `state.toml`（[设计](docs/superpowers/specs/2026-10-17-clipboard-design.md)）
 - [ ] 🔧 剪贴板设计验收清单第 1–5 项（交棒时同步；已被实时设计取代，该项随实时验收一起勾）
 - [x] 剪贴板实时同步（[设计](docs/superpowers/specs/2026-10-18-clipboard-realtime-design.md)）：按对端发件箱、上线冲刷；面板只在设备行显示待发条数，不展示内容
-- [ ] 🔧 剪贴板实时设计验收清单第 1–6 项
+- [ ] 🔧 剪贴板实时同步真机验收（[新版设计第 2 节](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md)）：首次粘贴、离线仅补最新一项、本机新复制保护、冲突恢复、开关与敏感过滤，交棒不受影响。
+- [x] 修复防回传误过滤，依次复制 A、B、A 时对端收到最后一次 A。区分主动重复制与程序回写并补回归测试（[复现记录](docs/research/2026-12-19-clipboard-file-interaction.md)）。
+- [x] 剪贴板每个对端只保留最新有效内容，离线待发固定 10 分钟自动丢弃，无配置项。重连不覆盖本机新复制。覆盖过期边界、睡眠、首次重连读到新值、双方离线复制和慢图晚到的回归测试（[同步策略](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md) · [复现记录](docs/research/2026-12-19-clipboard-file-interaction.md)）。
 - 配对与设备档案（[设计](docs/superpowers/specs/2026-10-17-pairing-design.md)），按顺序推进：
   - [x] 持久化 TLS 身份、`peers.toml` 设备档案、握手 v3（承诺式配对码、信任判定、令牌自动配对），`PROTOCOL_VERSION` 升到 3
   - [x] 档案驱动唤醒：启动时把档案设备交给协调器，`wol_mac` 档案优先，`WakeTarget.last_ip`；`hello.wol_mac` 上报承载连接的网卡当前 MAC；`WolWaker` 同时发往 `255.255.255.255`、子网广播和最后已知 IP
@@ -132,8 +134,17 @@
 - [x] Windows「发送到」快捷方式（NSIS 装卸，冒烟测试检查装卸）+ `tauri-plugin-single-instance` 转发 `--send`
 - [x] macOS 服务菜单：`Info.plist` 的 `NSServices` + `baton-macos-sys/native/send_service.m` 提供者 + FFI 回调
 - [x] 传输状态：失败留到收起，原路径都在可重试；部分送达不自动收起；剪贴板待发条数写在设备行
+- [x] [单页面板](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md#35-单页面板)移除分页，设置收进齿轮，保留首次连接和配对请求，兼容无共享显示器和调试入口。隔离面板覆盖首页、设置、设备管理和快捷发送连点。
+- [x] [复制文件后打开面板一键发送](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md)：复用现有传输区，核对当前文件选择和目标，点击才发，保留交棒操作与普通剪贴板行为。
+- [x] 系统右键和终端沿用已选文件，单目标后台发送不抢焦点，多目标只选一次。移除面板内先选设备再挑文件的入口。
+- [x] [正式发送命令与 Yazi 接入](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md#33-终端与-yazi直接传入本地路径)：在双平台打包流程中加入 CLI 和安装冒烟检查，支持指定已配对目标、列出设备与等待送达，区分请求受理与传输完成。
+- [x] 将会话日志初始化移入主实例，重复转发 `--send` 不截断日志。Mac 回归见 `scripts/check-macos-send.py`。
+- [x] 文件连接沿用控制连接的拨号方向，覆盖只有一端可入站时的双向传输、令牌校验和落盘。
+- [x] [Mac / Windows 隔离联调](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md#7-实现与联调记录)通过，跨机 TLS 双向文本和分块图片通道、目录落盘与内容一致、两端面板快捷发送、CLI 和 Yazi。Windows 另测非交互会话系统剪贴板。
+- [ ] 🔧 Mac / Windows 日常桌面验收。双方升级后确认应用首次粘贴、系统右键、真实剪切、托盘上下锚点、焦点与任务变化时的误触。
+- [ ] 验证新版 macOS 和 Windows 安装包内的 CLI 与系统菜单入口，检查安装、升级和卸载。
 - [ ] 🔧 文件快传设计验收清单第 1–6 项
-- [ ] 回环测试 `sends_a_folder_and_files_with_rename_on_conflict` 在原 Linux CI 上偶发失败：接收端读到 `Connection reset by peer`，结果成了 `Canceled { by_peer: true }` 而不是 `Done`；查发送端收尾时是否在对端读完前就关了连接
+- [ ] 回环测试 `sends_a_folder_and_files_with_rename_on_conflict` 在原 Linux CI 上偶发失败：接收端读到 `Connection reset by peer`，结果成了 `Canceled { by_peer: true }` 而不是 `Done`；已改为双向等待 TLS 关闭，Mac / Windows 回归通过，原 Linux 环境仍待复核
 
 ## P3 · M3 扩展（另立设计文档）
 

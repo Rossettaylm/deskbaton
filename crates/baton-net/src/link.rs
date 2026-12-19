@@ -30,7 +30,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::auth::{self, Fingerprint, Role};
 use crate::discovery::{Discovered, Discovery};
-use crate::file::{FileHandler, FileUpload};
+use crate::file::{FileDownload, FileHandler, FileUpload};
 use crate::frame::{self, Frame};
 use crate::identity::TlsIdentity;
 use crate::mux::SendQueue;
@@ -199,6 +199,7 @@ impl TcpPeerLink {
             events,
             local_input_code: Mutex::new(config.me.input_code),
             state: Mutex::new(AgentState::Idle),
+            pulls: Mutex::default(),
             conns: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             rejected: Mutex::new(HashSet::new()),
@@ -347,14 +348,61 @@ impl TcpPeerLink {
         session_id: SessionId,
         token: &str,
     ) -> Result<FileUpload> {
-        let (addr, fingerprint) = lock(&self.shared.conns)
+        let (addr, fingerprint, reverse) = lock(&self.shared.conns)
             .get(to)
-            .map(|c| (c.file_addr, c.fingerprint))
+            .map(|c| (c.file_addr, c.fingerprint, c.dialer == *to))
             .ok_or_else(|| Error::Net(format!("{} 不在线", to.0)))?;
+        if reverse {
+            let key = (to.clone(), session_id);
+            let (tx, rx) = mpsc::channel();
+            lock(&self.shared.pulls).insert(
+                key.clone(),
+                file_conn::PendingPull {
+                    fingerprint,
+                    token: token.to_owned(),
+                    tx,
+                },
+            );
+            let result = self
+                .send(
+                    to,
+                    &Message::FilePull {
+                        session_id,
+                        token: token.to_owned(),
+                    },
+                )
+                .and_then(|()| {
+                    rx.recv_timeout(CONNECT_TIMEOUT + HANDSHAKE_TIMEOUT + Duration::from_secs(1))
+                        .map_err(|_| Error::Net("接收方未建立文件连接".into()))
+                });
+            lock(&self.shared.pulls).remove(&key);
+            return result;
+        }
         self.handle.block_on(file_conn::dial(
             Arc::clone(&self.shared),
             addr,
             fingerprint,
+            session_id,
+            token,
+        ))
+    }
+
+    /// 接收方仅在核对过已同意的会话令牌后回拨。
+    pub fn open_download(
+        &self,
+        peer: &DeviceId,
+        session_id: SessionId,
+        token: String,
+    ) -> Result<FileDownload> {
+        let (addr, fp) = lock(&self.shared.conns)
+            .get(peer)
+            .filter(|c| c.dialer != *peer)
+            .map(|c| (c.file_addr, c.fingerprint))
+            .ok_or_else(|| Error::Net("文件回拨方向无效".into()))?;
+        self.handle.block_on(file_conn::pull(
+            Arc::clone(&self.shared),
+            addr,
+            fp,
             session_id,
             token,
         ))
@@ -450,6 +498,7 @@ struct Shared {
     /// 本机输入源编码；`me.input_code` 只是启动时的值。
     local_input_code: Mutex<Option<InputCode>>,
     state: Mutex<AgentState>,
+    pulls: Mutex<HashMap<(DeviceId, SessionId), file_conn::PendingPull>>,
     conns: Mutex<HashMap<DeviceId, Conn>>,
     sessions: Mutex<HashMap<u64, Session>>,
     /// 本次运行中被用户拒绝或取消配对的指纹。
@@ -667,7 +716,9 @@ async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
                 let first = timeout(HANDSHAKE_TIMEOUT, peek_frame(&mut tls, &mut buf))
                     .await
                     .map_err(|_| Error::Net("握手超时".into()))??;
-                if let Ok(hello @ Message::FileHello { .. }) = first.to_message() {
+                if let Ok(hello @ (Message::FileHello { .. } | Message::FilePullHello { .. })) =
+                    first.to_message()
+                {
                     if let Some((_, used)) = frame::decode(&buf)? {
                         buf.drain(..used);
                     }

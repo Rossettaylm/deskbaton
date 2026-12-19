@@ -167,6 +167,8 @@ pub enum Direction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum Phase {
+    /// 发送方在后台展开目录，尚未联系接收端。
+    Preparing,
     /// 发送方：目标离线，已发唤醒信号，等它上线。
     Waking,
     /// 发送方：已发请求，等对方同意。
@@ -193,7 +195,7 @@ impl Phase {
     pub fn is_active(&self) -> bool {
         matches!(
             self,
-            Self::Waking | Self::Offered | Self::Pending | Self::Transferring
+            Self::Preparing | Self::Waking | Self::Offered | Self::Pending | Self::Transferring
         )
     }
 }
@@ -211,6 +213,9 @@ pub struct SessionView {
     pub location: Option<String>,
     /// 接收方的结果已在面板上看过。
     pub seen: bool,
+    /// 完整清单全是顶层文本文件，保存后无需留取用卡片。
+    #[serde(skip)]
+    pub text_only: bool,
 }
 
 struct Session {
@@ -259,6 +264,23 @@ impl Sessions {
         self.map.get_mut(&(peer.clone(), id))
     }
 
+    pub fn prepare(&mut self, peer: &DeviceId, id: SessionId, names: Vec<String>) -> bool {
+        self.insert(
+            peer,
+            view(
+                peer,
+                id,
+                Direction::Send,
+                Phase::Preparing,
+                OfferSummary {
+                    names,
+                    ..Default::default()
+                },
+            ),
+            None,
+        )
+    }
+
     /// 本机发起：目标在线直接进入 `Offered`，否则 `Waking`，最多等 [`WAKE_WAIT`]。
     pub fn send(
         &mut self,
@@ -274,6 +296,15 @@ impl Sessions {
             Phase::Waking
         };
         let deadline = (!online).then(|| now + WAKE_WAIT);
+        if let Some(s) = self.get_mut(peer, id) {
+            if s.view.phase != Phase::Preparing {
+                return false;
+            }
+            s.view.summary = summary;
+            s.view.phase = phase;
+            s.wake_deadline = deadline;
+            return true;
+        }
         self.insert(
             peer,
             view(peer, id, Direction::Send, phase, summary),
@@ -346,6 +377,12 @@ impl Sessions {
         }
     }
 
+    pub fn mark_text_only(&mut self, peer: &DeviceId, id: SessionId) {
+        if let Some(s) = self.get_mut(peer, id) {
+            s.view.text_only = true;
+        }
+    }
+
     /// 进入终态；已经结束的会话不再改变，返回 `false`。
     pub fn finish(&mut self, peer: &DeviceId, id: SessionId, phase: Phase, now: Instant) -> bool {
         debug_assert!(!phase.is_active());
@@ -368,7 +405,9 @@ impl Sessions {
             .map
             .iter()
             .filter(|((p, _), s)| {
-                p == peer && s.view.phase.is_active() && s.view.phase != Phase::Waking
+                p == peer
+                    && s.view.phase.is_active()
+                    && !matches!(s.view.phase, Phase::Waking | Phase::Preparing)
             })
             .map(|((_, id), _)| *id)
             .collect();
@@ -488,6 +527,7 @@ fn view(
         done_bytes: 0,
         location: None,
         seen: false,
+        text_only: false,
     }
 }
 
@@ -522,6 +562,15 @@ mod tests {
             total_bytes: total,
             names: vec!["a.txt".into()],
         }
+    }
+
+    #[test]
+    fn canceled_preparation_cannot_be_offered() {
+        let mut s = Sessions::default();
+        let now = Instant::now();
+        assert!(s.prepare(&win(), 1, vec!["目录".into()]));
+        assert!(s.finish(&win(), 1, Phase::Canceled { by_peer: false }, now));
+        assert!(!s.send(&win(), 1, summary(1), true, now));
     }
 
     #[test]

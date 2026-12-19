@@ -72,6 +72,9 @@ pub(crate) fn run(inner: &Inner, key: &Key, root: &Path, mut download: FileDownl
     match result {
         Ok(true) => {
             let (received, failed) = (rx.received, rx.failed);
+            if failed == 0 && !rx.entries.is_empty() && rx.entries.iter().all(is_text_file) {
+                crate::lock(&inner.sessions).mark_text_only(peer, *id);
+            }
             if let Some(location) = &rx.location {
                 lock_set_location(inner, key, location);
             }
@@ -108,6 +111,30 @@ pub(crate) fn run(inner: &Inner, key: &Key, root: &Path, mut download: FileDownl
             );
         }
     }
+}
+
+fn is_text_file(entry: &Entry) -> bool {
+    let [name] = entry.path.as_slice() else {
+        return false;
+    };
+    entry.kind == EntryKind::File
+        && name.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "txt"
+                    | "md"
+                    | "markdown"
+                    | "rst"
+                    | "csv"
+                    | "log"
+                    | "json"
+                    | "toml"
+                    | "yaml"
+                    | "yml"
+                    | "xml"
+                    | "ini"
+            )
+        })
 }
 
 fn lock_set_location(inner: &Inner, key: &Key, location: &Path) {
@@ -214,7 +241,6 @@ impl Receiver<'_> {
         };
         let (path, file) = if let [name] = path.as_slice() {
             let (path, file) = disk::claim_file(self.root, name).map_err(|e| io(self.root, e))?;
-            self.location.get_or_insert_with(|| path.clone());
             (path, file)
         } else {
             let top = self.top_dir(&path[0])?;
@@ -282,6 +308,9 @@ impl Receiver<'_> {
         drop(file);
         let part = part_path(&path);
         if ok && fs::rename(&part, &path).is_ok() {
+            if self.entries[index].path.len() == 1 {
+                self.location.get_or_insert(path);
+            }
             self.received += 1;
         } else {
             let _ = fs::remove_file(&part);

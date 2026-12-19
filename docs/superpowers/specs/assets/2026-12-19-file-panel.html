@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskBaton · 单页面板</title>
+<link rel="stylesheet" href="../../../../crates/baton-gui/ui/style.css">
+<style>
+html,body{overflow:auto}
+body{background:radial-gradient(ellipse at 65% 32%,#313239 0,#24252a 50%,#1c1d21 100%);color:var(--ink);min-height:100vh;display:grid;place-items:start center;padding:clamp(20px,calc((100vh - 590px) / 2),140px) 12px 18px}
+.stage{display:grid;grid-template-columns:234px 360px;gap:74px;align-items:start;min-height:580px}
+aside{padding:5px 0;width:100%}
+aside small{font:11px var(--mono);color:#cccac5;letter-spacing:.015em}
+aside h1{font-size:27px;margin:9px 0 24px;letter-spacing:.02em}
+aside p{font-size:12px;line-height:1.75;color:#acabb1;margin-top:14px}
+.demo{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.demo h2{grid-column:1/-1;font-size:11px;font-weight:500;color:#acabaf;margin:13px 0 2px}
+.demo h2:first-child{margin-top:0}
+.demo button,.demo-link{cursor:pointer;text-align:left;border:1px solid var(--line);border-radius:8px;background:var(--hover);padding:10px;color:#d3d3d6;font-size:12.5px}
+.demo button:hover,.demo-link:hover{background:var(--hover-strong);border-color:var(--line-focus)}
+.demo button[aria-pressed=true]{background:#47342b;border-color:var(--signal-line);color:#ffae77;font-weight:600}
+.demo-link{display:inline-flex;align-items:center;gap:6px;text-decoration:none;font-size:12px;padding:6px 0;background:none;border:none;margin-top:8px;color:#ccc}
+.demo-link svg{width:14px;height:14px}
+#note{color:#eee;min-height:42px;padding-top:14px;border-top:1px solid var(--line-strong);font-size:13px}
+[hidden]{display:none!important}
+.panel{box-shadow:0 28px 58px -18px #08090caa,0 4px 10px -3px #0003}
+.panel button,summary{cursor:pointer}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+#home .head{position:relative;margin-bottom:16px;gap:11px}
+#more{background:none;border:0;text-align:left}
+#more b{display:flex;align-items:center;gap:6px}
+#more small{font-size:10px;color:#aba9a5;margin-top:4px}
+#more svg{height:15px;width:15px;color:#aeadab}
+#more:hover svg,#more[aria-expanded=true] svg{color:var(--signal)}
+#menu{top:46px;left:0;right:auto}
+#menu button{gap:8px;min-height:34px}
+#menu button.active{color:var(--signal-hot)}
+.icon{display:grid;place-items:center;background:transparent;color:#b6b5b3;border:1px solid var(--line);border-radius:9px;height:34px;width:34px}
+.icon svg{width:18px;height:18px}
+.icon:hover{background:var(--hover-strong);color:var(--ink)}
+#home .computers-card{margin:0;padding:13px}
+#home .card h3{font-size:13.5px}
+#home .card h3 small{font:11px var(--sans);color:#afada9}
+#ports{gap:9px;grid-template-columns:repeat(2,minmax(0,1fr))}
+#ports .computer{height:108px;justify-content:center;gap:5px;color:#eeece9;font-family:var(--sans)}
+#ports .computer .name{font:600 14px var(--sans)}
+#ports .computer .owner{flex-direction:row;justify-content:center;margin-top:0;gap:5px;color:#b6b5b3;font:11px var(--sans);align-items:center}
+#ports .owner small,#ports .owner b{font:inherit;opacity:1}
+#ports .owner small:before{content:"·";margin-right:5px}
+#ports .computer svg{width:28px;height:28px;stroke-width:1.6;color:#bbbcc1;margin-bottom:3px}
+#ports .on,#ports .on svg,#ports .on .owner{color:#ff914e}
+#ports .on .led{display:none}
+#ports .computer:not(.on) .led{background:var(--ok);right:10px;top:10px;width:6px;height:6px;left:auto}
+#ports .computer.offline:not(.on) .led{background:#787878}
+#ports .on::after{content:"当前";position:absolute;right:7px;top:6px;color:#ff9955;font:10px var(--sans)}
+#ports .on{cursor:default}
+#ports .on:active{transform:none}
+#connect{font:13px var(--sans);height:108px;color:#ddd;border:1px dashed var(--line-focus);display:grid;gap:6px;place-content:center;justify-items:center;border-radius:9px;background:var(--card-inset)}
+#connect:hover{background:var(--hover-strong)}
+#connect svg{width:23px;height:23px}
+#home .levels{padding:14px 13px 12px}
+#home .level-rows{gap:10px}
+#home .levels-head{margin-bottom:10px}
+#home .level{font-size:12px}
+#home .foot{align-items:center;margin-top:14px;color:#aaa9a7;font-size:11px}
+#key{font:10px var(--mono);color:#bdbcb9}
+#transfers{margin:10px 0 0;gap:8px;max-height:240px;overflow:auto;scrollbar-width:thin}
+#transfers .quick,#pair .quick{margin:0;flex:none;border-radius:11px;background:var(--card);border-color:var(--line-strong)}
+#transfers .quick:has(button.info){background:linear-gradient(100deg,#1b2520,var(--card) 82%);border-color:#36473d}
+.quick button svg{width:15px;height:15px;vertical-align:middle}
+.quick .info strong{font-size:13px}
+.quick .btn.primary{color:#77e5a6;background:var(--ok-wash)}
+.quick .btn{min-height:32px}
+.quick .choices button{white-space:nowrap;padding:0 4px}
+.quick .bar{margin:0}
+.quick .info{cursor:default}
+.quick button.info{cursor:pointer}
+#pair:not(:empty){margin-bottom:10px}
+#settings .head{position:relative;margin-bottom:14px;justify-content:space-between}
+#settings .head h2{font-size:16px;flex:1}
+#settings .prefs{gap:0;padding:3px 13px}
+#settings .pref{min-height:41px}
+#settings .pref+.pref{border-top:1px solid var(--line)}
+#settings summary{list-style:none;display:flex;align-items:center;gap:6px;min-height:22px}
+#settings summary::-webkit-details-marker{display:none}
+#settings summary small{margin-left:auto}
+#settings summary svg{width:15px;height:15px;color:#aaa}
+#manage[open] summary svg{transform:rotate(90deg)}
+#settings .foot{margin-top:10px;align-items:center}
+#settings .foot button{font-size:11.5px}
+#manage{margin-top:0}
+#manage summary{font-size:13px;font-weight:600;cursor:pointer}
+#manage summary small{font:11px var(--sans);color:#b4b3af}
+#manage[open] summary{margin-bottom:8px}
+#manage .device{gap:6px}
+#manage .device .who{font-size:12px}
+#manage .device .btn{padding:0 7px}
+#manage .device .confirm{color:var(--err-ink)}
+#compare{display:none}
+body.compare{padding-top:12px}
+.compare .stage{display:flex;gap:32px;min-height:0}
+.compare aside,.return{display:none}
+.compare .return{display:inline-flex;padding:10px 4px}
+.compare #compare{display:block;pointer-events:none}
+.compare #compare .pane{position:static;overflow:visible}
+.compare .stage>div::before{display:block;font-size:13px;color:#c6c5c2;margin:0 0 12px;text-align:center}
+.compare #compare::before{content:'原面板'}
+.compare #current::before{content:'单页面板'}
+@media(max-height:760px){.stage{min-height:560px}}
+@media(max-width:700px){
+ body{display:block;padding:12px 0}
+ .stage{display:flex;flex-direction:column;gap:14px;align-items:center;width:min(360px,100%);min-height:0;margin:auto}
+ aside{padding:0;display:contents}
+ aside h1,.demo h2{display:none}
+ aside small{order:-2;align-self:flex-start;margin-top:6px}
+ aside p,aside .demo-link{order:2;align-self:flex-start;margin:0;font-size:11px}
+ aside #note{padding:0;border:0;font-size:12px;min-height:0}
+ .demo{width:100%}
+ .compare #compare{width:100%}
+ .demo{display:flex;flex-wrap:wrap;justify-content:center;gap:4px}.demo button{font-size:11px;padding:6px 7px}
+ #current{width:100%}.panel{width:100%}
+ .compare .stage{flex-direction:column}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.transfer.quick{padding:10px 11px;position:relative;display:grid;align-content:center;min-height:60px}
+.quick .summary{display:flex;align-items:center;gap:7px}
+.quick .info{flex:1;min-width:0;text-align:left;font-size:12px;color:var(--ink);background:none;border:0}
+.quick strong,.quick small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.quick strong{font-size:12.5px;font-weight:600}
+.quick small{margin-top:3px;color:#b4b3af;font-size:11px}
+.quick button.info:hover strong{text-decoration:underline}
+.quick .btn{min-height:30px;padding:0 9px;font-size:11.5px}
+.quick .close{min-width:20px;font-size:16px;padding:0}
+.quick .choices{display:flex;gap:7px;margin-top:8px}
+.quick .choices button{flex:1}
+.quick.ok strong{color:var(--ok)}
+.quick.err strong{color:var(--err-ink)}
+.quick .bar{position:absolute;bottom:1px;left:7px;right:7px}
+.quick ul{list-style:none;margin:9px 0 0;padding-top:6px;border-top:1px solid var(--line-strong);font-size:11.5px;line-height:1.9}
+.quick li span{float:right;color:#b4b3af;font-size:11px}
+.quick .btn.primary{white-space:nowrap}
+#transfers .quick .btn{min-height:32px}
+#settings:has(#pair:not(:empty)) #manage:has(.device-list:empty){display:none}
+@media(max-width:360px){#transfers .quick .choices button{font-size:10.5px;padding:0 2px}#transfers .quick .summary{gap:3px}}
+@media(max-height:700px) and (min-width:701px){body{padding-top:12px}#settings{max-height:calc(100vh - 60px);overflow:auto;scrollbar-width:thin}.panel #transfers{max-height:max(76px,calc(100vh - 465px))}}
+
+</style>
+</head>
+<body>
+<div class="stage">
+<aside>
+  <small>DeskBaton / 交互原型</small>
+  <h1>单页面板</h1>
+  <div class="demo" aria-label="模拟场景" id="scenes"></div>
+  <p id="note" aria-live="polite"></p>
+  <p>仅模拟操作，不会读取剪贴板、发送文件或控制真实设备。</p>
+  <a class="demo-link" href="#compare">对比原面板 <svg aria-hidden="true" class="lucide lucide-arrow-up-right" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M7 7h10v10" /> <path d="M7 17 17 7" /> </svg></a>
+</aside>
+<div id="compare" aria-hidden="true"></div>
+<template id="original"><div class="panel" inert><header class="head">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+      </div>
+      <div class="title">
+        <b>HP Z27k G3</b>
+        <small>27″ · USB-C · DDC/CI</small>
+      </div>
+      <button class="more" aria-label="更多" aria-haspopup="menu">⋯</button>
+      <div class="menu" role="menu" hidden></div>
+    </header>
+    <div class="menu ctx" role="menu" hidden></div>
+
+    <nav class="tabs" role="tablist" aria-label="面板分页">
+      <button type="button" role="tab" aria-controls="pane-handoff" aria-selected="true" data-tab="handoff">显示器</button>
+      <button role="tab">设备</button><button type="button" role="tab" aria-controls="pane-local" aria-selected="false" data-tab="local">设置</button>
+    </nav>
+
+    <section class="transfers" aria-live="polite" hidden></section>
+
+    <div class="panes">
+      <div class="pane" role="tabpanel" aria-labelledby="tab-handoff" data-pane="handoff">
+        <section class="screen">
+          <div class="bezel">
+            <div>
+              <div class="res">2560<i>×</i>1440</div>
+              <div class="sub"><span>HiDPI</span><span>60 Hz</span></div>
+            </div>
+          </div>
+          <div class="stand"></div>
+          <div class="now"><span>当前画面</span><b>USB-C · 本机</b></div>
+        </section>
+
+        <section class="card">
+          <h3><span>电脑</span> <small>点击即可切换</small></h3>
+          <div class="ports computers"><button class="port computer on" data-host="MacBook"><i class="led"></i><svg viewBox="0 0 30 14"><rect x="6" y="1.5" width="18" height="9" rx="1.2"/><path d="M3 12.5h24"/></svg><span class="name">MacBook</span><span class="owner"><b>本机</b><small>USB-C</small></span></button><button class="port computer" data-host="Windows"><i class="led"></i><svg viewBox="0 0 30 14"><rect x="6" y="1.5" width="18" height="9" rx="1.2"/><path d="M3 12.5h24"/></svg><span class="name">Windows</span><span class="owner"><b>在线</b><small>DP</small></span></button></div>
+          <button class="btn" hidden>连接电脑</button>
+        </section>
+
+        <section class="card levels">
+          <div class="levels-head">
+            <h3>亮度与声音</h3>
+            <label class="mute">
+              静音
+              <input type="checkbox" role="switch">
+            </label>
+          </div>
+          <div class="level-rows"><label class="level"><span class="name"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>DDC 亮度</span><input type="range" value="68" style="--fill:68%"><span class="value">68%</span></label><label class="level"><span class="name"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M15.5 9a4.5 4.5 0 0 1 0 6m3-9a8.5 8.5 0 0 1 0 12"/><path class="cross" d="m16 9.5 5 5m0-5-5 5"/></svg>音量</span><input type="range" value="32" style="--fill:32%"><span class="value">32%</span></label></div>
+        </section>
+      </div>
+
+</div><footer class="foot">
+      <span class="status" data-tone="ok">DDC 正常</span>
+      <span>v0.1.2</span>
+    </footer>
+</div></template>
+<div id="current">
+ <button class="btn" id="restart" hidden>重新打开</button>
+ <main class="panel" id="panel">
+  <div id="home">
+    <header class="head">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+      </div>
+
+      <button class="title" id="more" aria-expanded="false" aria-haspopup="menu" title="选择或刷新显示器">
+        <b><span id="name">HP Z27k G3</span><svg aria-hidden="true" class="lucide lucide-chevron-down" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m6 9 6 6 6-6" /> </svg></b>
+        <small id="subtitle">2560 × 1440 · HiDPI · 60 Hz</small>
+      </button>
+      <button class="icon" id="gear" title="设置" aria-label="设置"><svg aria-hidden="true" class="lucide lucide-settings" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /> <circle cx="12" cy="12" r="3" /> </svg></button>
+      <div class="menu" id="menu" role="menu" hidden></div>
+    </header>
+    <div id="pair" aria-live="polite"></div>
+    <section class="card computers-card">
+      <h3>切换电脑 <small id="ports-sub"></small></h3>
+      <div class="ports computers" id="ports">
+       <button class="port computer on" data-host="MacBook"><i class="led"></i><svg aria-hidden="true" class="lucide lucide-laptop" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16" /> </svg><span class="name">MacBook</span><span class="owner"><b>本机</b><small>USB-C</small></span></button>
+       <button class="port computer" data-host="Windows"><i class="led"></i><svg aria-hidden="true" class="lucide lucide-monitor" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" /> </svg><span class="name">Windows</span><span class="owner"><b>在线</b><small>DP</small></span></button>
+       <button id="connect" hidden><svg aria-hidden="true" class="lucide lucide-plus" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M5 12h14" /> <path d="M12 5v14" /> </svg>连接电脑</button>
+      </div>
+    </section>
+    <section class="card levels" id="levels">
+          <div class="levels-head">
+            <h3>亮度与声音</h3>
+            <label class="mute" id="level-mute">
+              静音
+              <input type="checkbox" role="switch" id="mute-switch">
+            </label>
+          </div>
+          <div class="level-rows" id="level-rows"><label class="level"><span class="name"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>DDC 亮度</span><input type="range" value="68" style="--fill:68%"><span class="value">68%</span></label><label class="level"><span class="name"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M15.5 9a4.5 4.5 0 0 1 0 6m3-9a8.5 8.5 0 0 1 0 12"/><path class="cross" d="m16 9.5 5 5m0-5-5 5"/></svg>音量</span><input type="range" value="32" style="--fill:32%"><span class="value">32%</span></label></div>
+        </section>
+    <section class="transfers" id="transfers" aria-label="文件传输" aria-live="polite" hidden></section>
+    <footer class="foot"><span class="status" id="status" data-tone="ok">DDC 正常</span><span id="key" title="切换热键">Ctrl + Alt + Space</span></footer>
+  </div>
+  <div id="settings" hidden>
+    <header class="head"><button class="icon" id="back" aria-label="返回首页" title="返回首页 (Esc)"><svg aria-hidden="true" class="lucide lucide-arrow-left" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m12 19-7-7 7-7" /> <path d="M19 12H5" /> </svg></button><h2>设置</h2></header>
+    <details class="card devices" id="manage" tabindex="-1">
+          <summary>设备管理 <small id="devices-sub"></small><svg aria-hidden="true" class="lucide lucide-chevron-right" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m9 18 6-6-6-6" /> </svg></summary>
+          <div class="device-list" id="device-list"></div>
+        </details>
+        <section class="card prefs">
+          <label class="pref">
+            <span>本机名称</span>
+            <input id="pref-name" maxlength="20" type="text" spellcheck="false" autocomplete="off">
+          </label>
+          <div class="pref">
+            <span>切换热键</span>
+            <button type="button" class="hotkey" id="pref-hotkey"></button>
+          </div>
+          <label class="pref">
+            <span>开机自启</span>
+            <input id="pref-autostart" type="checkbox">
+          </label>
+          <label class="pref">
+            <span>通知</span>
+            <input id="pref-notify" type="checkbox">
+          </label>
+          </section>
+        <section class="card prefs">
+          <label class="pref">
+            <span>同步剪贴板</span>
+            <input id="pref-clipboard" type="checkbox">
+          </label>
+          <label class="pref">
+            <span>自动接收文件</span>
+            <input id="pref-auto-accept" type="checkbox">
+          </label>
+          <div class="pref">
+            <span>接收位置</span>
+            <span class="pref-actions">
+              <button type="button" class="btn path" id="pref-receive-dir">下载</button>
+            </span>
+          </div>
+          <div class="pref" id="pref-update-row">
+            <span>版本 0.1.2</span>
+            <button type="button" class="btn" id="pref-update">检查更新</button>
+          </div>
+        </section>
+    <footer class="foot"><span>DeskBaton</span><button class="btn ghost" id="quit">退出 DeskBaton</button></footer>
+  </div>
+ </main>
+ <a class="demo-link return" href="#empty">返回交互原型</a>
+</div>
+</div>
+<script>
+const $=id=>document.getElementById(id), panel=$('panel'), box=$('transfers');
+const scenes=[
+ ['empty','日常使用','点电脑切换画面，拖动滑杆调节亮度与音量。复制文字或截图时，面板保持原样。'],
+ ['ready','已复制文件','点「发送到 Windows」直接发送。点文件名可核对明细，收起不清空剪贴板。'],
+ ['multi','多台电脑','点目标直接发送。Mac mini 未连接这台显示器，也可接收文件。'],
+ ['busy','传输时又复制','新选择和正在传输的文件分开显示，两批文件互不影响。'],
+ ['sleep','目标离线','唤醒只为发送文件，不会切换画面。'],
+ ['fail','唤醒失败','这批文件未发出。点「重试」沿用原选择。'],
+ ['ask','等待接收','关闭自动接收时，一次确认整批文件。'],
+ ['got','刚刚收到','点「在访达中显示」定位这批文件。收起卡片不会删除文件。'],
+ ['new','首次连接','点「连接电脑」发现附近的电脑。配对需要两端分别同意。'],
+ ['manage','设备管理','点左上角返回或按 Esc。平时从首页齿轮进入设备管理。']
+];
+$('scenes').innerHTML=scenes.map(([key,label],i)=>({0:'<h2>首页</h2>',2:'<h2>文件传输</h2>',8:'<h2>连接与设置</h2>'}[i]||'')+'<button data-scene="'+key+'">'+label+'</button>').join('');
+let paired=[],request=false,removed=null;
+const win=panel.querySelector('[data-host=Windows]');
+let mode,target,expanded=false,timer,progress,files,busy=false,otherProgress=42;
+$('levels').hidden=false;
+$('mute-switch').parentElement.hidden=false;
+const sample=['产品方案.pdf','界面截图.png','演示素材'];
+const sizes=['1.2 MB','940 KB','文件夹'];
+const action=(label,act,style='')=>'<button class="btn '+style+'" data-action="'+act+'">'+label+'</button>';
+const close='<button aria-label="收起" class="btn ghost close" data-action="dismiss"><svg aria-hidden="true" class="lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M18 6 6 18" /> <path d="m6 6 12 12" /> </svg></button>';
+function row(title,meta,actions='',tone='',extra='',details=false){
+ const tag=details?'button':'div';
+ return '<section class="pair-request transfer quick '+tone+'"><div class="summary"><'+tag+' class="info" '+(details?'data-action="details" aria-expanded="'+expanded+'" title="查看已复制的文件"':'')+'><strong>'+title+'</strong><small>'+meta+'</small></'+tag+'>'+actions+'</div>'+extra+'</section>';
+}
+function render(){
+ let html='';
+ $('pair').innerHTML=request?row('Windows 请求配对','Windows · 192.0.2.10',action('拒绝','decline')+action('同意','agree','primary'),'wait'):'';
+ if(mode==='ready'&&paired.length){
+  const multi=paired.length>1, offline=win.querySelector('.owner b').textContent==='离线';
+  const title=files.length>1?'已复制 '+files.length+' 项':files[0];
+  const meta=files.length>1?files[0]+' 等 · '+(expanded?'收起':'明细'):'已复制文件';
+  const choices=multi?'<div class="choices">'+action('发送到 Windows','Windows')+action(miniOnline?'发送到 Mac mini':'唤醒并发给 Mac mini','Mac mini')+'</div>':'';
+  const list=expanded?'<ul>'+files.map((f,i)=>'<li><span>'+(files.length>1?sizes[i]:'PDF')+'</span>'+f+'</li>').join('')+'</ul>':'';
+  html+=row(title,meta,(multi?'':action(offline?'唤醒并发给 Windows':'发送到 Windows','Windows','primary'))+close,'',list+choices,true);
+ }
+ if(mode==='waking')html=row('正在唤醒 '+target,'上线后发送 · '+files.length+' 项',action('取消','cancel'),'wait','<div class="bar wait"><i></i></div>');
+ if(mode==='send')html=row('正在发给 '+target,'<span id="pc">'+progress+'%</span> · '+(files.length===1?files[0]:files.length+' 项'),action('取消','cancel'),'live','<div role="progressbar" aria-label="文件发送进度" aria-valuenow="'+progress+'" class="bar"><i style="width:'+progress+'%"></i></div>');
+ if(mode==='sent')html=row('已送达 '+target,files.length+' 项 · 对端已保存',close,'ok');
+ if(mode==='fail')html=row('Windows 未上线',files.length+' 项未发送',action('重试','retry','primary')+close,'err');
+ if(mode==='ask')html=row('Windows 发来 2 项','安装包.zip 等 · 86 MB',action('拒绝','dismiss')+action('接收','accept','primary'),'wait');
+ if(mode==='recv')html=row('正在接收 Windows 的文件','2 项 · 86 MB',action('取消','dismiss'),'live','<div class="bar wait"><i></i></div>');
+ if(mode==='got')html=row('来自 Windows · 2 项','安装包.zip 等 · 刚刚收到',action('在访达中显示','reveal')+close,'ok');
+ if(busy)html+=row('正在发给 Windows','素材包.zip · <span id="other-pct">'+otherProgress+'%</span>',action('取消','stop-old'),'live','<div class="bar"><i id="other-bar" style="width:'+otherProgress+'%"></i></div>');
+ box.hidden=!html;
+ box.innerHTML=html;
+}
+function phase(next){
+ clearInterval(timer);mode=next;render();
+ if(next==='sent')timer=setTimeout(()=>phase('empty'),5000);
+ if(next==='recv')timer=setTimeout(()=>phase('got'),1700);
+ if(next==='waking')timer=setTimeout(()=>start(target),1800);
+}
+function start(peer,wake=false){
+ expanded=false;target=peer;
+ if(!wake){
+  if(peer==='Mac mini')miniOnline=true;
+  if(peer==='Windows'){win.querySelector('.owner b').textContent='在线';win.classList.remove('offline')}
+  for(const row of $('device-list').children){
+   if(row.querySelector('b').textContent===peer){row.classList.add('online');row.querySelector('.state').textContent='在线'}
+  }
+ }
+ if(wake){phase('waking');return}
+ progress=0;phase('send');
+ timer=setInterval(()=>{
+   progress+=2;
+   if(progress>=100){phase('sent');return}
+   $('pc').textContent=progress+'%';
+   const bar=box.querySelector('[role=progressbar]');
+   bar.setAttribute('aria-valuenow',progress);bar.firstChild.style.width=progress+'%';
+ },110);
+}
+function devices(){
+ const connected=paired.includes('Windows');
+ win.hidden=!connected;
+ win.style.display=connected?'':'none';
+ $('connect').hidden=connected;
+ source(screens[display].source);
+ $('devices-sub').textContent=paired.length+' 台已配对';
+ const rows=paired.map(n=>{
+  const isOnline=n==='Windows'?win.querySelector('.owner b').textContent==='在线':miniOnline;
+  const confirm=removed===n;
+  return '<div class="device '+(isOnline?'online':'')+'"><i class="dot"></i><div class="who"><b>'+n+'</b><small>'+(n==='Windows'?'Windows · 192.0.2.10':'macOS · 192.0.2.11')+'</small></div><span class="state">'+(isOnline?'在线':'离线')+'</span>'+(confirm?action('取消','keep')+action('确认移除','remove-'+n,'confirm'):action('移除','check-'+n))+'</div>';
+ });
+ if(!connected&&!request)rows.push('<div class="device"><i class="dot"></i><div class="who"><b>Windows</b><small>Windows · 192.0.2.10</small></div><span class="state">可配对</span>'+action('连接','pair','primary')+'</div>');
+ $('device-list').innerHTML=rows.join('');
+}
+let otherTimer,miniOnline=false;
+function reset(key){
+ clearInterval(otherTimer);
+ request=false;removed=null;miniOnline=false;
+ paired=key==='new'?[]:key==='multi'||key==='manage'?['Windows','Mac mini']:['Windows'];
+ $('panel').hidden=false;$('restart').hidden=true;
+ $('restart').onclick=()=>reset('empty');
+ $('pref-clipboard').checked=true;$('pref-auto-accept').checked=key!=='ask';
+ expanded=false;otherProgress=42;
+ $('menu').hidden=true;
+ panel.querySelectorAll('[data-host]').forEach(b=>b.classList.toggle('on',b.dataset.host==='MacBook'));
+ for(const d of screens)d.source='MacBook';busy=key==='busy';
+ files=busy?['最终稿.pdf']:sample;
+ $('note').textContent=scenes.find(s=>s[0]===key)[2];
+ document.querySelectorAll('[data-scene]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.scene===key));
+ const off=key==='sleep'||key==='fail';
+ panel.querySelector('[data-host=Windows] .owner b').textContent=off?'离线':'在线';
+ win.classList.toggle('offline',off);
+ monitor(0);settings(key==='manage',key==='manage');
+ phase(['multi','sleep','busy'].includes(key)?'ready':key);
+ if(busy){
+  let p=42;
+  otherTimer=setInterval(()=>{
+   if(!busy||++p>=100){clearInterval(otherTimer);busy=false;render();return}
+   otherProgress=p;$('other-pct').textContent=p+'%';$('other-bar').style.width=p+'%';
+  },500);
+ }
+}
+$('scenes').onclick=e=>{if(e.target.dataset.scene)reset(e.target.dataset.scene)};
+$('pair').onclick=box.onclick=e=>{
+ const a=e.target.closest('button')?.dataset.action;
+ if(a==='agree'||a==='decline'){
+  request=false;
+  if(a==='agree'){
+   paired.push('Windows');
+   $('note').textContent='模拟对端也已同意。配对后可直接切换电脑，之前复制的文件不会自动发送。';
+   $('manage').open=false;settings(false);
+  }else{$('note').textContent='已拒绝。稍后可在设备管理里重新连接。'}
+  devices();render();return;
+ }
+ if(a==='details'){expanded=!expanded;render();box.querySelector('button.info').focus({preventScroll:true})}
+ if(a==='Windows'||a==='Mac mini')start(a,a==='Mac mini'?!miniOnline:win.querySelector('.owner b').textContent==='离线');
+ if(a==='retry')start('Windows',true);
+ if(a==='cancel'&&e.detail<2){expanded=false;phase($('pref-clipboard').checked?'ready':'empty')}
+ if(a==='dismiss'){expanded=false;phase('empty')}
+ if(a==='accept')phase('recv');
+ if(a==='reveal'){$('note').textContent='模拟定位成功，已在「下载」中选中安装包.zip 和使用说明.pdf。';phase('empty')}
+ if(a==='stop-old'){clearInterval(otherTimer);busy=false;render()}
+};
+$('device-list').onclick=e=>{
+ const a=e.target.dataset.action;
+ if(!a)return;
+ if(a==='pair'){request=true;devices();render();return}
+ if(a.startsWith('remove-')){
+  const name=a.slice(7);
+  paired=paired.filter(peer=>peer!==name);
+  if(mode==='ready'||mode==='fail'||(target===name&&['waking','send'].includes(mode)))phase('empty');
+  if(name==='Windows'&&busy){clearInterval(otherTimer);busy=false;render()}
+  $('note').textContent='已模拟移除 '+name+'，不会自动改发给其他电脑。';
+ }
+ removed=a.startsWith('check-')?a.slice(6):null;
+ devices();
+};
+function menu(show){
+ $('menu').hidden=!show;
+ $('more').setAttribute('aria-expanded',String(show));
+}
+function settings(open,manage=false){
+ menu(false);
+ removed=null;
+ $('home').hidden=open;
+ $('settings').hidden=!open;
+ $('manage').open=open&&manage;
+ const parent=open?$('settings'):$('home');
+ parent.insertBefore($('pair'),parent.querySelector('.head').nextElementSibling);
+ devices();
+ if(open)$(manage?'manage':'back').focus({preventScroll:true});
+}
+$('gear').onclick=()=>settings(true);
+$('back').onclick=()=>{settings(false);$('gear').focus({preventScroll:true})};
+$('connect').onclick=()=>settings(true,true);
+const screens=[
+ {name:'HP Z27k G3',detail:'2560 × 1440 · HiDPI · 60 Hz',levels:[68,32],mute:false,source:'MacBook'},
+ {name:'DELL U2723QE',detail:'3840 × 2160 · 60 Hz',levels:[52,40],mute:false,source:'MacBook'}
+];
+let display=0;
+function source(host){
+ if(host==='Windows'&&!paired.includes('Windows'))host='MacBook';
+ screens[display].source=host;
+ for(const b of $('ports').querySelectorAll('[data-host]')){
+  b.classList.toggle('on',b.dataset.host===host);
+  b.setAttribute('aria-pressed',String(b.dataset.host===host));
+ }
+ $('ports-sub').textContent=paired.includes('Windows')?'':paired.length?'其他电脑未连接此显示器':'还没有配对电脑';
+}
+function monitor(index){
+ display=index;
+ const d=screens[display];
+ $('name').textContent=d.name;
+ $('subtitle').textContent=d.detail;
+ $('mute-switch').checked=d.mute;
+ $('level-rows').querySelectorAll('input').forEach((input,i)=>{
+  input.value=d.levels[i];input.style.setProperty('--fill',input.value+'%');
+  input.nextElementSibling.textContent=input.value+'%';
+ });
+ source(d.source);
+ menu(false);
+}
+$('more').onclick=()=>{
+ $('menu').innerHTML='<div class="menu-label">控制显示器</div>'+screens.map((d,i)=>'<button role="menuitemradio" aria-checked="'+(i===display)+'" data-screen="'+i+'" class="'+(i===display?'active':'')+'">'+d.name+'<small>'+(i===display?'当前':'')+'</small></button>').join('')+'<hr><button role="menuitem" data-screen="refresh">刷新显示器</button>';
+ menu($('menu').hidden);
+};
+$('menu').onclick=e=>{
+ const id=e.target.closest('button')?.dataset.screen;
+ if(id===undefined)return;
+ if(id==='refresh'){
+  $('status').textContent='已刷新 · 2 台显示器';menu(false);
+  setTimeout(()=>$('status').textContent='DDC 正常',1800);
+ }else monitor(Number(id));
+ $('more').focus({preventScroll:true});
+};
+document.addEventListener('click',e=>{if(!e.target.closest('#menu,#more'))menu(false)});
+$('ports').onclick=e=>{
+ const b=e.target.closest('[data-host]');
+ if(!b||b.classList.contains('on'))return;
+ const host=b.dataset.host;
+ if(host==='Windows'&&b.classList.contains('offline')){
+  b.classList.remove('offline');b.querySelector('.owner b').textContent='在线';devices();
+ }
+ source(host);if(mode==='ready')render();
+ $('note').textContent='已模拟切换到 '+host+'。文件任务和画面切换彼此独立。';
+};
+$('level-rows').oninput=e=>{
+ const input=e.target;
+ input.style.setProperty('--fill',input.value+'%');input.nextElementSibling.textContent=input.value+'%';
+ screens[display].levels[[...$('level-rows').querySelectorAll('input')].indexOf(input)]=input.value;
+};
+$('mute-switch').onchange=e=>screens[display].mute=e.target.checked;
+$('pref-name').value='MacBook';
+$('pref-name').onchange=e=>{
+ const name=e.target.value.trim()||'MacBook';e.target.value=name;
+ $('ports').querySelector('[data-host=MacBook] .name').textContent=name;
+};
+for(const id of ['pref-clipboard','pref-auto-accept','pref-notify'])$(id).checked=true;
+$('pref-clipboard').onchange=()=>{
+ if(mode==='ready')phase('empty');
+ $('note').textContent=$('pref-clipboard').checked?'下次复制时恢复同步。':'已暂停同步，正在发送的文件不受影响。';
+};
+$('pref-hotkey').textContent=$('key').textContent;
+let recording=false;
+function record(on){
+ recording=on;
+ $('pref-hotkey').textContent=on?'按下组合键':$('key').textContent;
+}
+$('pref-hotkey').onclick=()=>record(true);
+$('pref-hotkey').onblur=()=>record(false);
+$('pref-update').onclick=()=>{$('pref-update').textContent='已是最新版本'};
+$('pref-receive-dir').onclick=()=>{
+ $('note').textContent='模拟切换接收位置。实际使用时这里打开系统目录选择器。';
+ $('pref-receive-dir').textContent=$('pref-receive-dir').textContent==='下载'?'桌面':'下载';
+};
+$('quit').onclick=()=>{
+ $('restart').onclick=()=>reset('empty');
+ $('panel').hidden=true;$('restart').hidden=false;
+ $('note').textContent='已模拟退出。点「重新打开」继续体验。';
+};
+$('restart').onclick=()=>reset('empty');
+document.onkeydown=e=>{
+ if(recording){
+  e.preventDefault();
+  if(e.key==='Escape')record(false);
+  if(['Alt','Control','Shift','Meta','Escape'].includes(e.key)||!(e.ctrlKey||e.metaKey||e.altKey))return;
+  $('key').textContent=[e.ctrlKey&&'Ctrl',e.metaKey&&'Cmd',e.altKey&&'Alt',e.shiftKey&&'Shift',e.code.replace(/^Key/,'')].filter(Boolean).join(' + ');
+  record(false);return;
+ }
+ if(e.key!=='Escape')return;
+ if(!$('menu').hidden){menu(false);$('more').focus();return}
+ if(removed){removed=null;devices();return}
+ if(!$('settings').hidden){$('back').click();return}
+ if(expanded){expanded=false;render();return}
+ $('panel').hidden=true;$('restart').hidden=false;
+ $('note').textContent='面板已收起。点「重新打开」回到首页，正在进行的传输会继续。';
+ $('restart').onclick=()=>{$('panel').hidden=false;$('restart').hidden=true;settings(false)};
+};
+
+function route(){
+ const key=location.hash.slice(1);
+ document.body.classList.toggle('compare',key==='compare');
+ if(key==='compare'&&!$('compare').children.length)$('compare').append($('original').content.cloneNode(true));
+ reset(scenes.some(s=>s[0]===key)?key:'empty');
+}
+window.onhashchange=route;
+route();
+</script>
+<!-- Lucide 0.468.0
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+-->
+</body></html>

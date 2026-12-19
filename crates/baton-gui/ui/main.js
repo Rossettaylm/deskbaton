@@ -27,7 +27,7 @@
  *             sessions: PairingSession[], candidates: Candidate[] }} Devices
  * @typedef {{ files: number, dirs: number, total_bytes: number, names: string[] }} OfferSummary
  * @typedef {{ id: number, peer: string, direction: "send" | "receive",
- *             phase: "waking" | "offered" | "pending" | "transferring" | "done" | "failed" | "rejected" | "canceled",
+ *             phase: "preparing" | "waking" | "offered" | "pending" | "transferring" | "done" | "failed" | "rejected" | "canceled",
  *             received?: number, failed?: number, reason?: string, by_peer?: boolean,
  *             summary: OfferSummary, done_bytes: number, location: string | null, seen: boolean,
  *             can_retry: boolean, reveal: string | null }} FileSession
@@ -35,8 +35,8 @@
  * @typedef {{ brightness: SliderView | null, volume: SliderView | null,
  *             brightness_error: string | null, volume_error: string | null, muted: boolean | null }} LevelsCard
  * @typedef {"brightness" | "volume"} SliderControl
- * @typedef {{ name: string, platform: Platform | null, online: boolean }} SendTarget
- * @typedef {{ count: number, names: string[], targets: SendTarget[] }} PendingSend
+ * @typedef {{ name: string, platform: Platform | null, fingerprint: string, online: boolean }} SendTarget
+ * @typedef {{ revision: string | null, count: number, names: string[], targets: SendTarget[] }} PendingSend
  */
 
 const tauri = /** @type {any} */ (window).__TAURI__;
@@ -47,11 +47,6 @@ const SELECTED_KEY = "deskbaton.display";
 const NOTICE_TTL_MS = 3000;
 const LEVEL_SEND_MS = 100;
 
-/** @typedef {"handoff" | "devices" | "local"} TabId */
-
-/** @type {TabId[]} */
-const TABS = ["handoff", "devices", "local"];
-
 const PORT_PATHS = {
   dp: '<path d="M2 2h26v7l-4 3H2z"/>',
   hdmi: '<path d="M2 2h26v6l-3 4H5l-3-4z"/>',
@@ -59,7 +54,8 @@ const PORT_PATHS = {
   other: '<rect x="3" y="2.5" width="24" height="9" rx="1.5"/>',
 };
 
-const COMPUTER_PATH = '<rect x="6" y="1.5" width="18" height="9" rx="1.2"/><path d="M3 12.5h24"/>';
+const LAPTOP_ICON = '<svg aria-hidden="true" class="lucide lucide-laptop" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16" /> </svg>';
+const MONITOR_ICON = '<svg aria-hidden="true" class="lucide lucide-monitor" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" /> </svg>';
 
 /** @type {Record<string, string>} */
 const PLATFORM_NAMES = { macos: "macOS", windows: "Windows", linux: "Linux" };
@@ -104,10 +100,6 @@ const state = {
   removing: null,
   /** @type {string | null} 正在交棒的目标电脑 */
   handingTo: null,
-  /** @type {TabId} */
-  tab: "handoff",
-  /** @type {Set<number>} 已经提示过的配对请求，避免用户切回交棒后又被拽走 */
-  seenPairing: new Set(),
   /** @type {FileSession[]} */
   files: [],
   /** @type {{ key: string, count: number }[]} */
@@ -299,38 +291,20 @@ async function relearnInput() {
   refresh();
 }
 
-function awaitingPair() {
-  return state.devices?.sessions.some((s) => s.awaiting_me) ?? false;
-}
-
-/** @param {TabId} next */
-function setTab(next) {
-  if (state.tab === next) {
-    applyTab();
-    return;
-  }
-  if (state.tab === "local" && recordingHotkey) cancelHotkeyRecord();
-  state.tab = next;
-  applyTab();
-}
-
-function applyTab() {
-  if (!TABS.includes(state.tab)) state.tab = "handoff";
-  for (const id of TABS) {
-    const selected = state.tab === id;
-    const tab = $(`tab-${id}`);
-    tab.setAttribute("aria-selected", String(selected));
-    tab.tabIndex = selected ? 0 : -1;
-    $(`pane-${id}`).hidden = !selected;
-  }
-  $("tab-devices").classList.toggle("mark", awaitingPair() || awaitingFile());
+function settings(open, manage = false) {
+  if (recordingHotkey) cancelHotkeyRecord();
+  closeMenu();
+  state.removing = null;
+  $("home").hidden = open;
+  $("settings").hidden = !open;
+  $("settings").scrollTop = 0;
+  /** @type {HTMLDetailsElement} */ ($("manage")).open = manage;
+  render();
 }
 
 function render() {
   const d = selected();
-  applyTab();
   renderHead(d);
-  renderScreen(d);
   renderPorts(d);
   renderLevels(d);
   renderTransfers();
@@ -494,6 +468,7 @@ async function refreshPrefs() {
     name.placeholder = prefs.hostname;
     if (document.activeElement !== name) name.value = prefs.name;
     lastHotkey = prefs.hotkey;
+    $("key").textContent = lastHotkey;
     if (!recordingHotkey) {
       hotkey.textContent = prefs.hotkey;
       hotkey.classList.remove("recording");
@@ -536,6 +511,7 @@ async function saveClipboard() {
   const on = /** @type {HTMLInputElement} */ ($("pref-clipboard")).checked;
   try {
     await invoke("set_clipboard_sync", { clipboardSync: on });
+    if (!on && state.pick?.revision != null) { state.pick = null; renderTransfers(); }
   } catch (e) {
     state.notice = { tone: "err", text: String(e) };
     render();
@@ -654,6 +630,7 @@ async function commitHotkey(combo) {
   try {
     const hotkey = await invoke("set_hotkey", { hotkey: combo });
     lastHotkey = hotkey;
+    $("key").textContent = lastHotkey;
     $("pref-hotkey").textContent = hotkey;
     $("pref-hotkey").classList.remove("recording");
     state.agent = await invoke("agent_status");
@@ -673,10 +650,6 @@ async function refreshDevices() {
     for (const c of state.devices.candidates) {
       if (state.devices.sessions.some((s) => s.peer === c.name)) state.pairing.delete(c.address);
     }
-    const waiting = state.devices.sessions.filter((s) => s.awaiting_me);
-    const fresh = waiting.some((s) => !state.seenPairing.has(s.id));
-    state.seenPairing = new Set(waiting.map((s) => s.id));
-    if (fresh && state.tab === "handoff") state.tab = "devices";
   } catch (e) {
     state.devices = null;
     state.devicesError = String(e);
@@ -740,10 +713,6 @@ async function unpair(peer) {
 /** 发送方的结果卡片停留多久后自动收起。 */
 const SEND_RESULT_TTL_MS = 5000;
 const REVEAL_LABEL = navigator.userAgent.includes("Windows") ? "在资源管理器中显示" : "在访达中显示";
-
-function awaitingFile() {
-  return state.files.some((s) => s.direction === "receive" && s.phase === "pending");
-}
 
 /** @param {number} n */
 function fmtBytes(n) {
@@ -814,9 +783,15 @@ function markFilesSeen() {
   if (unseen) invoke("mark_files_seen").catch(() => {});
 }
 
+let pickRequest = 0;
 async function refreshPick() {
+  const request = ++pickRequest;
   try {
-    state.pick = await invoke("pending_send");
+    /** @type {PendingSend | null} */
+    const next = await invoke("pending_send");
+    if (request !== pickRequest || sending) return;
+    if (next?.revision !== state.pick?.revision) expandedPick = false;
+    state.pick = next;
   } catch {
     state.pick = null;
   }
@@ -861,7 +836,12 @@ function transferCard(s) {
   const summary = summaryText(s.summary);
   const button = (/** @type {string} */ label, /** @type {() => void} */ onclick, primary = false) =>
     h("button", { class: primary ? "btn primary" : "btn", onclick }, label);
-  const cancel = button("取消", () => fileAction("cancel_file", s));
+  const cancel = h("button", {
+    class: "btn",
+    onclick: (/** @type {MouseEvent} */ e) => {
+      if (e.detail < 2) fileAction("cancel_file", s);
+    },
+  }, "取消");
   const reveal = (/** @type {string | null | undefined} */ path) =>
     path ? button(REVEAL_LABEL, () => invoke("reveal_path", { path })) : null;
   /** @type {string} */
@@ -880,6 +860,13 @@ function transferCard(s) {
   let actions = [];
   let terminal = false;
   switch (s.phase) {
+    case "preparing":
+      tone = "wait";
+      kicker = "准备";
+      title = `正在准备发给 ${s.peer} 的文件`;
+      meta = "正在统计文件大小";
+      actions = [cancel];
+      break;
     case "waking":
       tone = "wait";
       kicker = "唤醒";
@@ -938,7 +925,8 @@ function transferCard(s) {
       kicker = send ? "未送达" : "未收下";
       title = send ? `没能发给 ${s.peer}` : `没能收下 ${s.peer} 的文件`;
       meta = s.reason ?? "";
-      actions = [reveal(s.reveal), s.can_retry ? button("重试", () => retryFile(s), true) : null];
+      if (s.can_retry && s.done_bytes) meta += " · 重新发送可能产生同名副本";
+      actions = [reveal(s.reveal), s.can_retry ? button(s.done_bytes ? "重新发送全部" : "重试", () => retryFile(s), true) : null];
       break;
     case "rejected":
       tone = "err";
@@ -982,100 +970,93 @@ function retryFile(s) {
   fileAction("retry_file", s);
 }
 
+let expandedPick = false;
+let sending = false;
+let expandedJobs = false;
+
+/** @param {PendingSend} pick @param {SendTarget} target */
+async function submitPick(pick, target) {
+  if (sending || state.pick !== pick) return;
+  sending = true;
+  ++pickRequest;
+  state.pick = null;
+  expandedPick = false;
+  render();
+  try {
+    await invoke("send_pending", {
+      peer: target.name,
+      fingerprint: target.fingerprint,
+      online: target.online,
+      revision: pick.revision,
+    });
+    scheduleFiles();
+  } catch (e) {
+    setNotice({ tone: "err", text: String(e) }, NOTICE_TTL_MS);
+    sending = false;
+    await refreshPick();
+  } finally {
+    sending = false;
+    render();
+  }
+}
+
 function pickCard() {
+  if (sending) return h("div", { class: "pair-request" }, "正在准备文件…");
   const pick = state.pick;
   if (!pick) return null;
-  const names = pick.names.join("、") + (pick.count > pick.names.length ? ` 等 ${pick.count} 项` : "");
-  const targets = pick.targets.map((t, i) =>
-    h(
-      "button",
-      {
-        class: i === 0 ? "btn primary" : "btn",
-        title: t.online ? "在线" : "离线，将先唤醒",
-        onclick: async () => {
-          state.pick = null;
-          render();
-          await invoke("send_pending", { peer: t.name }).catch((e) => {
-            state.notice = { tone: "err", text: String(e) };
-          });
-          scheduleFiles();
-        },
-      },
-      t.name,
-    ),
-  );
-  return h(
-    "div",
-    { class: "pair-request transfer" },
-    h("div", { class: "pair-head" }, h("span", {}, "发送到"), h("b", {}, names)),
-    h(
-      "div",
-      { class: "pair-foot targets" },
-      ...targets,
-      h(
-        "button",
-        {
-          class: "btn ghost",
-          onclick: () => {
-            state.pick = null;
-            invoke("discard_pending").catch(() => {});
-            render();
-          },
-        },
-        "取消",
-      ),
-    ),
+  const copied = pick.revision != null;
+  const single = pick.targets.length === 1;
+  const targets = pick.targets.map((t) => h("button", {
+    class: single ? "btn primary" : "btn",
+    title: t.online ? "在线" : "离线，将先唤醒",
+    onclick: () => submitPick(pick, t),
+  }, (t.online ? "发送到 " : "唤醒并发给 ") + t.name));
+  const summary = h("button", {
+    class: "info", "aria-expanded": String(expandedPick),
+    onclick: () => {
+      expandedPick = !expandedPick;
+      renderTransfers();
+      fit();
+      const button = $("transfers").querySelector("button.info");
+      if (button instanceof HTMLButtonElement) button.focus({ preventScroll: true });
+    },
+  }, h("strong", {}, pick.count === 1 ? pick.names[0] : (copied ? "已复制 " : "发送 ") + pick.count + " 项"),
+  h("small", {}, pick.count === 1 ? (copied ? "已复制文件" : "请选择目标") : pick.names[0] + (expandedPick ? " 等 · 收起" : " 等 · 明细")));
+  const close = h("button", {
+    class:"btn ghost close", "aria-label":copied ? "收起" : "取消",
+    onclick: async () => {
+      ++pickRequest;
+      state.pick = null;
+      expandedPick = false;
+      render();
+      await invoke("discard_pending", { revision: pick.revision }).catch(() => {});
+    },
+  }, "×");
+  return h("div",{class:"pair-request transfer quick"},
+    h("div",{class:"summary"},summary,single ? targets[0] : null,close),
+    single ? null : h("div",{class:"choices"},...targets),
+    expandedPick ? h("ul",{},...pick.names.map(name => h("li",{},name))) : null,
   );
 }
 
 function renderTransfers() {
   const box = $("transfers");
-  const cards = [pickCard(), ...state.files.map(transferCard)].filter(Boolean);
-  box.replaceChildren(.../** @type {Node[]} */ (cards));
-  box.hidden = cards.length === 0;
+  const files = state.files;
+  const cards = [
+    ...files.filter(s => s.phase === "pending").map(transferCard),
+    pickCard(),
+    ...files.filter(s => s.phase !== "pending" && s.phase !== "done").reverse().map(transferCard),
+    ...files.filter(s => s.phase === "done").reverse().map(transferCard),
+  ].filter(Boolean);
+  if (cards.length <= 2) expandedJobs = false;
+  const visible = expandedJobs ? cards : cards.slice(0, 2);
+  if (cards.length > 2) visible.push(h("button", {
+    class:"btn ghost", onclick: () => { expandedJobs = !expandedJobs; renderTransfers(); fit(); },
+  }, expandedJobs ? "收起其他传输" : "另有 " + (cards.length - 2) + " 项传输"));
+  box.replaceChildren(.../** @type {Node[]} */ (visible));
+  box.hidden = !cards.length;
 }
 
-/** @type {string | null} 右键菜单对应的设备 */
-let ctxPeer = null;
-
-/** @param {MouseEvent} e @param {string} peer */
-function openSendMenu(e, peer) {
-  e.preventDefault();
-  e.stopPropagation();
-  closeMenu();
-  ctxPeer = peer;
-  const menu = $("ctx-menu");
-  menu.replaceChildren(
-    h("div", { class: "menu-label" }, `发送到 ${peer}`),
-    h("button", { role: "menuitem", onclick: () => pickAndSend(false) }, h("span", { class: "check" }), "发送文件…"),
-    h("button", { role: "menuitem", onclick: () => pickAndSend(true) }, h("span", { class: "check" }), "发送文件夹…"),
-  );
-  menu.hidden = false;
-  const panel = $("panel").getBoundingClientRect();
-  const rect = menu.getBoundingClientRect();
-  const x = Math.min(e.clientX - panel.left, panel.width - rect.width - 8);
-  const y = Math.min(e.clientY - panel.top, panel.height - rect.height - 8);
-  menu.style.left = `${Math.max(8, x)}px`;
-  menu.style.top = `${Math.max(8, y)}px`;
-}
-
-function closeSendMenu() {
-  $("ctx-menu").hidden = true;
-}
-
-/** @param {boolean} folder */
-async function pickAndSend(folder) {
-  closeSendMenu();
-  const peer = ctxPeer;
-  if (!peer) return;
-  try {
-    await invoke("pick_and_send", { peer, folder });
-  } catch (e) {
-    state.notice = { tone: "err", text: String(e) };
-    render();
-  }
-  scheduleFiles();
-}
 
 /** @param {{ fingerprint: string, name: string }} peer */
 function clipCount(peer) {
@@ -1103,7 +1084,8 @@ function renderDevices() {
   box.replaceChildren();
   list.replaceChildren();
   const devices = state.devices;
-  $("devices-sub").textContent = devices ? `本机 ${devices.me}` : "局域网";
+  $("devices-sub").textContent = devices ? `${devices.paired.length} 台已配对` : "局域网";
+  $("connect").hidden = !devices || !!devices.paired.length || !!devices.sessions.length;
   if (!devices) {
     const text = state.devicesError ?? state.agent?.error ?? "正在启动…";
     list.append(h("div", { class: "empty" }, text));
@@ -1135,8 +1117,6 @@ function renderDevices() {
         "div",
         {
           class: "device" + (online ? " online" : ""),
-          title: "右键发送文件",
-          oncontextmenu: (/** @type {MouseEvent} */ e) => openSendMenu(e, peer.name),
         },
         h("i", { class: "dot" }),
         h("div", { class: "who" }, h("b", {}, peer.name), h("small", {}, sub)),
@@ -1171,51 +1151,17 @@ function renderDevices() {
 /** @param {DisplayView | null} d */
 function renderHead(d) {
   $("name").textContent = d?.name ?? "DeskBaton";
-  $("subtitle").textContent = d
+  const screen = d?.screen;
+  $("more").title = d?.subtitle || "选择或刷新显示器";
+  $("subtitle").textContent = screen
+    ? [`${screen.width} × ${screen.height}`, screen.hidpi && "HiDPI",
+       screen.scale_percent && screen.scale_percent !== 100 && `${screen.scale_percent}%`,
+       screen.refresh_hz && `${screen.refresh_hz} Hz`].filter(Boolean).join(" · ")
+    : d
     ? d.subtitle
     : state.loading
       ? "正在读取显示器…"
       : "未发现支持 DDC/CI 的外接显示器";
-}
-
-/** @param {DisplayView | null} d */
-function renderScreen(d) {
-  const bezel = $("bezel");
-  const res = $("res");
-  const sub = $("screen-sub");
-  const screen = d?.screen;
-  res.replaceChildren();
-  res.classList.toggle("unknown", !screen);
-  bezel.classList.toggle("portrait", !!screen && screen.height > screen.width);
-  bezel.style.aspectRatio = screen ? `${screen.width} / ${screen.height}` : "16 / 9";
-  if (screen) {
-    res.append(String(screen.width), h("i", {}, "×"), String(screen.height));
-    const parts = [];
-    if (screen.hidpi) parts.push("HiDPI", `渲染 ${screen.pixel_width}×${screen.pixel_height}`);
-    if (screen.scale_percent != null && screen.scale_percent !== 100) {
-      parts.push(`缩放 ${screen.scale_percent}%`);
-    }
-    if (screen.refresh_hz != null) parts.push(`${screen.refresh_hz} Hz`);
-    sub.replaceChildren(...parts.map((p) => h("span", {}, p)));
-  } else {
-    res.textContent = d ? "未知分辨率" : state.loading ? "读取中" : "无显示器";
-    sub.textContent = "";
-  }
-
-  const away = !!d && d.current_input == null;
-  bezel.classList.toggle("dark", !d || away);
-  $("now").classList.toggle("away", !d || away);
-  const owners = d?.inputs.find((i) => i.active)?.owners ?? [];
-  const current = [d?.current_label ?? "—", ownerNames(owners)].filter(Boolean).join(" · ");
-  const holder = remoteHolder(d);
-  $("now-label").textContent =
-    d && !away
-      ? current
-      : holder
-        ? [holder.port, holder.name].filter(Boolean).join(" · ")
-        : d
-          ? "其它输入"
-          : "—";
 }
 
 /** @param {DisplayView | null} d */
@@ -1224,8 +1170,8 @@ function renderPorts(d) {
   ports.replaceChildren();
   const computers = d?.computers;
   ports.classList.toggle("computers", !!computers);
-  $("ports-title").textContent = computers ? "电脑" : "输入源";
-  $("ports-sub").textContent = computers ? "点击即可切换" : "DDC/CI · VCP 0x60";
+  $("ports-title").textContent = computers ? "切换电脑" : "输入源";
+  $("ports-sub").textContent = computers ? "" : "DDC/CI · VCP 0x60";
   if (!d) {
     ports.append(h("div", { class: "empty" }, state.loading ? "正在读取…" : "没有可切换的显示器"));
     return;
@@ -1394,15 +1340,15 @@ function renderComputers(box, computers) {
     const button = h(
       "button",
       {
-        class: ["port", "computer", c.active ? "on" : "", pending ? "pending" : ""].join(" "),
-        disabled: state.handingTo != null,
-        title: [c.name, platform, c.port ?? "接口未识别", c.local ? null : "右键发送文件"].filter(Boolean).join(" · "),
+        class: ["port", "computer", c.active ? "on" : "", !c.local ? "remote" : "", !c.local && !c.online ? "offline" : "", pending ? "pending" : ""].join(" "),
+        disabled: c.active || state.handingTo != null,
+        "aria-pressed":String(c.active),
+        title: [c.name, platform, c.port ?? "接口未识别"].filter(Boolean).join(" · "),
         onclick: () => handOffTo(c),
-        oncontextmenu: (/** @type {MouseEvent} */ e) => (c.local ? e.preventDefault() : openSendMenu(e, c.name)),
       },
       h("i", { class: "led" }),
     );
-    button.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 30 14">${COMPUTER_PATH}</svg>`);
+    button.insertAdjacentHTML("beforeend", c.local ? LAPTOP_ICON : MONITOR_ICON);
     button.append(
       h("span", { class: "name" }, c.name),
       h("span", { class: "owner" }, h("b", {}, status), h("small", {}, c.port ?? "未识别")),
@@ -1437,6 +1383,8 @@ function renderFoot(d) {
   } else {
     text = "本机不是当前输入，读不到输入源";
   }
+  $("footer").hidden = !$("settings").hidden && !state.notice;
+  $("key").hidden = !$("settings").hidden;
   status.dataset.tone = tone;
   status.textContent = text;
   status.title = text;
@@ -1480,7 +1428,6 @@ function renderMenu() {
   }
   items.push(
     h("button", { role: "menuitem", onclick: () => (closeMenu(), refresh(true)) }, h("span", { class: "check" }), "刷新"),
-    h("button", { role: "menuitem", onclick: () => invoke("quit") }, h("span", { class: "check" }), "退出"),
   );
   menu.replaceChildren(...items);
 }
@@ -1492,6 +1439,7 @@ function closeMenu() {
 }
 
 let fitFrame = 0;
+$("panel").addEventListener("mouseleave", requestFit);
 
 function applyPlatform(p) {
   document.documentElement.classList.add(`platform-${p}`);
@@ -1509,6 +1457,8 @@ function requestFit() {
       ? panelRect.height
       : Math.max(panelRect.height, menuRect.bottom - panelRect.top);
     const height = Math.ceil(bottom) || 480;
+    if (document.documentElement.classList.contains("platform-windows") &&
+        height < innerHeight && $("panel").matches(":hover") && !$("home").hidden && document.hasFocus()) return;
     invoke("fit_panel", { height }).catch(() => {
       invoke("fit_panel", { height }).catch(() => {});
     });
@@ -1526,20 +1476,11 @@ function reveal() {
   panel.classList.add("reveal");
 }
 
-$("tabs").addEventListener("click", (e) => {
-  const btn = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-tab]"));
-  if (btn?.dataset.tab) setTab(/** @type {TabId} */ (btn.dataset.tab));
-});
-
-$("tabs").addEventListener("keydown", (e) => {
-  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  const tabs = TABS;
-  const i = tabs.indexOf(state.tab);
-  const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
-  setTab(next);
-  $(`tab-${next}`).focus();
-  e.preventDefault();
-});
+$("gear").addEventListener("click", () => { settings(true); $("back").focus(); });
+$("back").addEventListener("click", () => { settings(false); $("gear").focus(); });
+$("connect").addEventListener("click", () => settings(true, true));
+$("manage").addEventListener("toggle", fit);
+$("quit").addEventListener("click", () => invoke("quit"));
 
 $("more").addEventListener("click", (e) => {
   e.stopPropagation();
@@ -1551,10 +1492,8 @@ $("more").addEventListener("click", (e) => {
 
 document.addEventListener("click", (e) => {
   if (!$("menu").hidden && !$("menu").contains(/** @type {Node} */ (e.target))) closeMenu();
-  if (!$("ctx-menu").hidden && !$("ctx-menu").contains(/** @type {Node} */ (e.target))) closeSendMenu();
 });
 
-document.addEventListener("contextmenu", closeSendMenu);
 
 document.addEventListener("keydown", (e) => {
   if (recordingHotkey) {
@@ -1569,8 +1508,15 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape") {
-    closeMenu();
-    closeSendMenu();
+    if (!$("menu").hidden) closeMenu();
+    else if (state.removing) { state.removing = null; render(); }
+    else if (!$("settings").hidden) $("back").click();
+    else if (expandedPick) { expandedPick = false; render(); }
+    else if (state.pick && state.pick.revision == null) {
+      const button = $("transfers").querySelector("button.close");
+      if (button instanceof HTMLButtonElement) button.click();
+    }
+    else invoke("hide_panel").catch(() => {});
   }
 });
 
@@ -1590,13 +1536,11 @@ $("pref-receive-dir").addEventListener("click", changeReceiveDir);
 $("pref-update").addEventListener("click", onUpdateClick);
 window.addEventListener("blur", () => {
   if (recordingHotkey) cancelHotkeyRecord();
-  closeSendMenu();
 });
 window.addEventListener("focus", markFilesSeen);
 
 tauri.event.listen("panel-will-show", () => {
-  closeMenu();
-  closeSendMenu();
+  settings(false);
   requestFit();
   if (state.pending == null) refresh();
   refreshDevices();
@@ -1606,8 +1550,7 @@ tauri.event.listen("panel-will-show", () => {
 });
 
 tauri.event.listen("panel-shown", () => {
-  closeMenu();
-  closeSendMenu();
+  settings(false);
   reveal();
   if (!document.documentElement.classList.contains("platform-windows")) {
     if (state.pending == null) refresh();
@@ -1621,6 +1564,7 @@ tauri.event.listen("panel-shown", () => {
 tauri.event.listen("files-changed", scheduleFiles);
 
 tauri.event.listen("files-focus", () => {
+  settings(false);
   refreshFiles();
   refreshPick();
 });
@@ -1638,6 +1582,7 @@ function scheduleDisplays() {
 }
 
 tauri.event.listen("devices-changed", () => {
+  if (state.pick && document.hasFocus()) refreshPick();
   scheduleDevices();
   // 设备上下线、学到接口、本机或对端持棒状态变化时，显示器和「电脑」卡片都要更新。
   scheduleDisplays();
@@ -1688,5 +1633,4 @@ setInterval(async () => {
 }, 2000);
 refreshPrefs();
 refreshFiles();
-refreshPick();
 refreshUpdate().then(() => render());

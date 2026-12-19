@@ -381,6 +381,11 @@ pub fn host_platform() -> &'static str {
 }
 
 #[tauri::command]
+pub fn hide_panel(app: AppHandle) {
+    crate::hide_panel(&app);
+}
+
+#[tauri::command]
 pub fn quit(app: AppHandle) {
     app.exit(0);
 }

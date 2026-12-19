@@ -174,6 +174,18 @@ pub enum ClipboardRead {
 
 /// 本机系统剪贴板。
 pub trait ClipboardAccess: Send + Sync {
+    /// 系统复制序号。同值再次复制也会改变；无序号的后端回退为内容比较。
+    fn revision(&self) -> Option<u64> {
+        None
+    }
+
     fn read(&self) -> Result<ClipboardRead>;
     fn write(&self, content: &ClipboardContent) -> Result<()>;
+    /// 原生实现完成图片解码后，在写入前再核对复制序号。
+    fn write_at(&self, content: &ClipboardContent, revision: Option<u64>) -> Result<()> {
+        if self.revision() != revision {
+            return Err(crate::Error::Clipboard("本机已有新复制".into()));
+        }
+        self.write(content)
+    }
 }

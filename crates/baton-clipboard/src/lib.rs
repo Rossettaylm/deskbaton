@@ -2,10 +2,8 @@
 
 mod access;
 mod bridge;
-mod echo;
 mod sync;
 
-pub use access::SystemClipboard;
+pub use access::{SystemClipboard, file_selection};
 pub use bridge::ClipboardBridge;
-pub use echo::EchoSet;
-pub use sync::{ClipboardSync, MAX_CLIPBOARD_BYTES};
+pub use sync::MAX_CLIPBOARD_BYTES;
