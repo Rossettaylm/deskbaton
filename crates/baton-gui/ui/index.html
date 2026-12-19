@@ -48,7 +48,13 @@
         </section>
 
         <section class="card levels" id="levels" hidden>
-          <h3>亮度与声音</h3>
+          <div class="levels-head">
+            <h3>亮度与声音</h3>
+            <label class="mute" id="level-mute" hidden>
+              静音
+              <input type="checkbox" role="switch" id="mute-switch">
+            </label>
+          </div>
           <div class="level-rows" id="level-rows"></div>
         </section>
       </div>

@@ -1263,6 +1263,32 @@ function renderPorts(d) {
   }
 }
 
+const LEVEL_ICONS = {
+  brightness: '<circle cx="12" cy="12" r="4.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+  volume: '<path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M15.5 9a4.5 4.5 0 0 1 0 6m3-9a8.5 8.5 0 0 1 0 12"/><path class="cross" d="m16 9.5 5 5m0-5-5 5"/>',
+};
+
+const muteSwitch = /** @type {HTMLInputElement} */ ($("mute-switch"));
+muteSwitch.addEventListener("click", async (event) => {
+  const { id, card } = state.levels;
+  if (!id || card?.muted == null || muteSwitch.hasAttribute("aria-disabled")) {
+    event.preventDefault();
+    return;
+  }
+  const muted = muteSwitch.checked;
+  // 写入期间保留键盘焦点，阻止重复切换。
+  muteSwitch.setAttribute("aria-disabled", "true");
+  try {
+    await setLevel(id, "mute", muted ? 1 : 0);
+    card.muted = muted;
+  } catch {
+    if (state.levels.card === card) muteSwitch.checked = !muted;
+    render();
+  } finally {
+    muteSwitch.removeAttribute("aria-disabled");
+  }
+});
+
 /** @param {DisplayView | null} d */
 function renderLevels(d) {
   const card = $("levels");
@@ -1273,6 +1299,8 @@ function renderLevels(d) {
   card.classList.toggle("off", away);
   const rows = $("level-rows");
   const ready = lv.id === d.id ? lv.card : null;
+  $("level-mute").hidden = away || ready?.muted == null;
+  muteSwitch.checked = !!ready?.muted;
   if (away) {
     rows.replaceChildren(h("div", { class: "empty" }, "画面不在本机，无法调节"));
   } else if (lv.id === d.id && lv.error) {
@@ -1296,17 +1324,21 @@ function renderLevels(d) {
  */
 function levelRow(id, card, control, label, unsupported) {
   const slider = card[control];
-  const mute = control === "volume" && card.muted != null ? muteButton(id, card) : null;
+  const name = slider?.source === "DDC" ? "DDC 亮度" : slider?.source ?? label;
+  const caption = h("span", { class: "name" }, name);
+  caption.insertAdjacentHTML("afterbegin", `<svg aria-hidden="true" viewBox="0 0 24 24">${LEVEL_ICONS[control]}</svg>`);
   if (!slider) {
-    return h("div", { class: "level" }, h("span", { class: "name" }, label), h("span", { class: "none" }, unsupported), mute);
+    return h("div", { class: "level" }, caption, h("span", { class: "none" }, unsupported));
   }
-  const value = h("span", { class: "value" }, String(slider.percent));
+  const value = h("span", { class: "value", "aria-hidden": "true" });
   const input = /** @type {HTMLInputElement} */ (
-    h("input", { type: "range", min: 0, max: 100, step: 1, value: slider.percent, "aria-label": label })
+    h("input", { type: "range", min: 0, max: 100, step: 1, value: slider.percent, "aria-label": name })
   );
   const paint = () => {
-    input.style.setProperty("--fill", `${input.value}%`);
-    value.textContent = input.value;
+    const percent = `${input.value}%`;
+    input.style.setProperty("--fill", percent);
+    input.setAttribute("aria-valuetext", percent);
+    value.textContent = percent;
   };
   paint();
   let sentAt = 0;
@@ -1350,43 +1382,7 @@ function levelRow(id, card, control, label, unsupported) {
     state.levels.dragging = null;
     send();
   });
-  return h(
-    "div",
-    { class: "level" },
-    h("span", { class: "name" }, label),
-    input,
-    value,
-    h("span", { class: "src" }, slider.source),
-    mute,
-  );
-}
-
-/** @param {string} id @param {LevelsCard} card */
-function muteButton(id, card) {
-  const muted = !!card.muted;
-  const button = /** @type {HTMLButtonElement} */ (h(
-    "button",
-    {
-      type: "button",
-      class: muted ? "btn mute" : "btn ghost mute",
-      "aria-label": "静音",
-      "aria-pressed": String(muted),
-      title: muted ? "取消静音" : "静音",
-    },
-    muted ? "已静音" : "静音",
-  ));
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    try {
-      await setLevel(id, "mute", muted ? 0 : 1);
-      card.muted = !muted;
-      button.replaceWith(muteButton(id, card));
-    } catch {
-      button.disabled = false;
-      render();
-    }
-  });
-  return button;
+  return h("div", { class: "level" }, caption, input, value);
 }
 
 /** @param {HTMLElement} box @param {ComputerView[]} computers */

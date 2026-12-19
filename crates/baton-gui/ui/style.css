@@ -425,72 +425,92 @@ button { font: inherit; color: inherit; }
 
 /* ---------- 亮度与声音 ---------- */
 
-/* 各行共用列宽，两条滑条等长。 */
-.level-rows {
-  display: grid;
-  grid-template-columns: auto 1fr auto auto auto;
+.levels-head, .levels .mute:not([hidden]) {
+  display: flex;
   align-items: center;
-  gap: 8px;
+  min-height: 26px;
+}
+
+.levels-head { justify-content: space-between; margin: -3px 0 6px; }
+.levels-head h3 { margin: 0; }
+.levels.off h3 { color: var(--mute); }
+.levels .mute { gap: 7px; font-size: 11px; cursor: pointer; }
+
+.level-rows { display: grid; gap: 6px; }
+.level-rows .empty { padding: 4px 0; font-size: 11px; color: var(--mute); text-align: center; }
+.level-rows .empty.err { color: var(--err-ink); text-align: left; overflow-wrap: anywhere; }
+
+.level {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 38px;
+  align-items: center;
+  min-height: 28px;
+  gap: 10px;
   font-size: 12px;
 }
 
-.level-rows .empty { grid-column: 1 / -1; padding: 4px 0; font-size: 11px; color: var(--mute); text-align: center; }
-.level-rows .empty.err { color: var(--err-ink); text-align: left; overflow-wrap: anywhere; }
+.level .name { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.level .name svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 
-.levels.off h3 { color: var(--mute); }
-
-.level { display: contents; }
-
-.level .name { grid-column: 1; min-height: 26px; line-height: 26px; color: var(--ink); }
-.level .none { grid-column: 2 / 5; font-size: 11px; color: var(--mute); }
-
+.level .cross, .levels:has(#mute-switch:checked) .waves { display: none; }
+.levels:has(#mute-switch:checked) .cross { display: inline; }
+.level .none { grid-column: 2 / -1; font-size: 11px; color: var(--mute); overflow-wrap: anywhere; }
 .level .value {
-  min-width: 22px;
   font-family: var(--mono);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   text-align: right;
 }
 
-.level .src {
-  font-family: var(--mono);
-  font-size: 9.5px;
-  color: var(--mute);
-}
-
-.level .mute { grid-column: 5; min-width: 52px; min-height: 22px; padding: 0 8px; font-size: 10.5px; }
-
 .level input[type="range"] {
-  --fill: 0%;
   width: 100%;
   min-width: 0;
-  height: 22px;
-  margin: 0;
+  height: 28px;
   appearance: none;
   -webkit-appearance: none;
-  border-radius: 2px;
-  background: linear-gradient(to right, var(--ink) var(--fill), var(--bezel) var(--fill)) center / 100% 4px no-repeat;
+  background: transparent;
   cursor: pointer;
 }
 
-.level input[type="range"]::-webkit-slider-thumb {
+.level input::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 3px;
+  background: linear-gradient(to right, var(--ink) var(--fill), var(--line-focus) var(--fill));
+}
+
+.level input::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
+  margin-top: -4px;
   border-radius: 50%;
   background: var(--ink);
-  border: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
-.level input[type="range"]::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
+.level input:is(:hover, :active)::-webkit-slider-thumb { box-shadow: 0 0 0 4px var(--line-strong); }
+.level input::-moz-range-track {
+  height: 5px;
+  border-radius: 3px;
+  background: linear-gradient(to right, var(--ink) var(--fill), var(--line-focus) var(--fill));
+}
+.level input::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 0;
   border-radius: 50%;
   background: var(--ink);
-  border: none;
 }
 
-.level input[type="range"]:focus-visible { outline: 1px solid var(--line-focus); outline-offset: 4px; }
+.levels input:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 /* ---------- 设备 ---------- */
 
@@ -809,7 +829,7 @@ button { font: inherit; color: inherit; }
 
 .pref .btn { max-width: none; }
 
-.pref input[type="checkbox"] {
+:is(.pref, .levels) input[type="checkbox"] {
   appearance: none;
   width: 32px;
   height: 18px;
@@ -821,7 +841,7 @@ button { font: inherit; color: inherit; }
   cursor: pointer;
 }
 
-.pref input[type="checkbox"]::after {
+:is(.pref, .levels) input[type="checkbox"]::after {
   content: "";
   position: absolute;
   top: 2px;
@@ -833,8 +853,8 @@ button { font: inherit; color: inherit; }
   transition: transform 0.15s, background 0.15s;
 }
 
-.pref input[type="checkbox"]:checked { background: var(--ok-dim); border-color: var(--ok-line-dim); }
-.pref input[type="checkbox"]:checked::after {
+:is(.pref, .levels) input[type="checkbox"]:checked { background: var(--ok-dim); border-color: var(--ok-line-dim); }
+:is(.pref, .levels) input[type="checkbox"]:checked::after {
   transform: translateX(14px);
   background: var(--ok);
 }
