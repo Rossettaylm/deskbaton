@@ -21,7 +21,7 @@ DeskBaton 面向在同一局域网内使用多台设备的个人。先让一台�
 
 - 桌面端面向 macOS 和 Windows。优先验证接电合盖的 Apple Silicon MacBook 与 Windows 台式机，共用一台支持 DDC/CI 和内置 KVM 的显示器。切换写 VCP `0x60`，键鼠由显示器随视频切换。不同型号的输入源编码和跟随行为须独立验证。
 - [发现与配对](2026-10-17-pairing-design.md)使用局域网、双向 TLS 和证书指纹固定。日常按[零配置设计](2026-10-17-zero-config-design.md)在两端分别同意，自动学习接口。无需云账号，不开放公网控制。
-- [在线与离线交棒](2026-10-18-offline-switch-design.md)区分 Mac 和 Windows。默认对端电脑在线期间保持唤醒，掉线和退出时恢复。唤醒信号、在线、持棒、键鼠可用分别判断。
+- [在线与离线交棒](2026-10-18-offline-switch-design.md)区分 Mac 和 Windows。两端默认允许自然睡眠，按需唤醒。唤醒信号、在线、持棒、键鼠可用分别判断。
 - [剪贴板和主动快传](2026-12-19-clipboard-file-interaction-design.md)不依赖切换。离线时每台电脑只保留最新一次有效复制，待发内容 10 分钟后丢弃，保护离线期间本机新复制，过滤敏感标记，超过 32 MiB 跳过。普通内容不展示正文或历史。文件只在用户选择发送后传输。
 - [显示器面板](2026-10-16-display-panel-design.md)和[亮度与声音](2026-10-27-display-levels-design.md)保留。可识别多台显示器或管理多台已配对电脑，多屏整机交棒和多机轮换仍待设计验证。
 
@@ -164,13 +164,15 @@ pub trait Waker: Send + Sync {
 - 开启时写标记文件，恢复后删除；agent 启动时发现标记就执行恢复（`restore_sleep`），处理崩溃或被强杀的情况。
 - `wake_display` 用 `IOPMAssertionDeclareUserActivity` 声明本地用户活动。
 
-**Windows 的 `stay_awake`**：`PowerRequestSystemRequired` 拦住系统睡眠，不拦显示器；进程退出即释放。人在 Mac 上时 Windows 不会因空闲睡着。详见 `2026-10-18-offline-switch-design.md`。
+**Windows 的 `stay_awake`**：`PowerRequestSystemRequired` 拦住系统睡眠，不拦显示器；最后一个 guard 释放或进程退出即恢复。详见 `2026-10-18-offline-switch-design.md`。
 
 使用场景：
 
-1. 默认 `stay_awake_until = "peer_offline"`：任一已配对对端在线就持有长时 guard（`Duration::MAX`），**自己变成持棒方（`taken`）也不释放**；最后一个对端心跳消失才释放。设为 `"duration"` 时仍只在交出控制权后保持 `power.stay_awake_secs` 秒。Mac 与 Windows 都执行。
-2. 收到 `prepare` 时再叠一把约 60 秒的短时 guard 并 `wake_display`，防止合盖 Mac 在画面切过来前睡回去。短时 guard 随接棒结束而释放，长时 guard 仍按上一条。
-3. Mac 从睡眠醒来且 `kern.wakereason` 含 `wifibt`：发 `Event::NetworkWake`，`wake_display` 并短时 `stay_awake`（约 60 秒），等对端上线后并入第 1 条。`rtc` 定时暗唤醒不发该事件，不当成交棒。
+1. Mac 和 Windows 默认 `stay_awake_until = "on_demand"`。在线、持棒、交出控制权、心跳和剪贴板同步均不申请保活。剪贴板不唤醒离线设备，重连后按原有有效期和冲突规则补发。
+2. 交棒按需唤醒离线目标。接棒方收到 `prepare` 后申请 60 秒保护并 `wake_display`。成功后沿用剩余时间，覆盖画面到达后键鼠接入的间隙；失败、超时、再次交出或退出时提前释放，不因在线续期。
+3. Mac 的 `kern.wakereason` 含 `wifibt` 时发 `Event::NetworkWake`，点亮显示并保护 60 秒等待重连。收到 `prepare` 时由接棒保护接替。`rtc` 定时暗唤醒不发该事件。
+4. 主动发文件可唤醒离线目标。双方从同意传输到会话结束独立保活，取消、断线或失败也释放；等待确认不申请保活。并发保护由 `SharedSwitch` 计数。
+5. 兼容显式配置：`peer_offline` 仍在任一已配对对端在线期间保持，`duration` 仍在交出控制权后保持 `power.stay_awake_secs` 秒。
 
 **唤醒链**（`WakeChain`，顺序由 `power.wake_chain` 配置）：
 
@@ -186,9 +188,9 @@ pub trait Waker: Send + Sync {
 - 目标 MAC：`en0` 当前在用的地址。启用私有 Wi-Fi 地址时它不等于硬件地址，所以由 agent 在 `hello.wol_mac` 上报承载该连接的网卡当前 MAC，对端写入设备档案；配置里的 `peers[].wol_mac` 只作兜底。该网络的私有地址须为「固定」，「轮换」会让档案里的地址失效。
 - 发送：已知对端 IPv4 匹配直连网段时，绑定最长前缀匹配的本机地址，只向受限广播、该子网广播和对端 IP 的 UDP 9 发包。无匹配时只广播，跳过回环和点对点隧道。共三轮，间隔 500 ms。首轮同步发送，agent 在后台补发，CLI 等待发完。发送结果只说明本地 UDP 提交情况。Mac 仍须通过配对握手并返回 ready 才切屏，Windows 保持原离线策略。
 - macOS 的完整唤醒通知可能晚于暗唤醒。收到系统将睡眠通知后，记录 `kern.waketime`，仅在等待完整唤醒期间每秒检查一次。每次时间戳改变时检查原因，完整唤醒时再检查并停止轮询。启动、取消睡眠和重复通知不得重放旧原因。见[双端调研](../../research/2026-12-18-sleep-wake.md)。
-- 魔术包只把 Mac 唤到暗唤醒。平台在醒来时读 `kern.wakereason`，含 `wifibt` 则发 `Event::NetworkWake`：协调器立刻 `wake_display` 并短时 `stay_awake`，等对端心跳后并入「对端在线」长时 guard。
+- 魔术包只把 Mac 唤到暗唤醒。平台在醒来时读 `kern.wakereason`，含 `wifibt` 则发 `Event::NetworkWake`：协调器立刻 `wake_display` 并短时 `stay_awake`。
 - 系统约每 15 分钟会因 `rtc` 定时任务暗唤醒一次，持续几十秒后自行睡回。agent 不能把醒来本身当作交棒信号，也不为 `rtc` 发 `NetworkWake`。
-- 旧连接在网络唤醒后才被判离线时，短时 guard 仍须覆盖重连窗口。只有新握手建立长时 guard 后才提前释放短时 guard。
+- 旧连接在网络唤醒后才被判离线时，短时 guard 仍须覆盖重连窗口。默认策略下新握手不延长保护。
 
 USB-C 链路上的 KVM 键盘、蓝牙 HID 两条路径不再作为 M0 必测项。
 
@@ -311,12 +313,12 @@ pub enum Event { Hotkey, PeerOnline(PeerInfo), PeerOffline(DeviceId),
 1. A 核实本机持棒，再检查 B 的心跳。进度只在本机发布，重连不产生新的用户请求。
 2. B 离线时，A 运行唤醒链。B 是 Windows / Linux / 其它：有输入源编码就复核本机持棒，再 `set_input`，不等 `ready` / `taken`，超时不切回（见 `2026-10-18-offline-switch-design.md`）。B 是 Mac 或档案里还没有 `platform`：结果为 `Sent` 就等 B 的配对连接恢复（最多 30 秒）；结果为 `NeedsUser` 就弹通知并结束。
 3. B 上线（或被唤醒）后，A 立即发 `prepare`（上一步已经直接切走的除外）。合盖 Mac 醒来时可能仍持有睡前连接，导致前几次新握手后立即断开。仅在离线唤醒发起的交棒中，若发送准备消息失败或收到 `ready` 前断线，A 在原 30 秒窗口内等同一目标重新上线，用新交棒 ID 再准备。不得延长窗口、重复发 WoL 或接受旧 ID 的回包。切屏前复核 A 仍持棒。解除配对、明确拒绝和准备超时结束本次请求，切屏后按第 9 步恢复。
-4. B 收到 `prepare` 后先 `stay_awake(60s)`（叠在「对端在线」长时 guard 上，不是唯一挡板），再调用 `wake_display()`，回 `ready`。A 等 `ready` 最多 3 秒。B 正在交棒或自己持棒时回 `abort`。
-5. A 复核实际输入源属于本机、目标接口与本机不同后，才调用 `input.release(B)`，再按 `stay_awake_until` 同步保持唤醒（`peer_offline` 下对端已在线则长时 guard 早已持有；`duration` 从此时计时）。
+4. B 收到 `prepare` 后先 `stay_awake(60s)`，再调用 `wake_display()`，回 `ready`。A 等 `ready` 最多 3 秒。B 正在交棒或自己持棒时回 `abort`。
+5. A 复核实际输入源属于本机、目标接口与本机不同后，才调用 `input.release(B)`，默认不申请额外保活。
    同时并行调用各交棒参与者的 `pack`，经数据通道发给 B，不等待传输完成。
 6. A 调用 `set_input(B 的输入源编码)`；KVM 模式下，键鼠随之切给 B。
-7. B 每 300 毫秒轮询一次 `get_input`，读到自己的编码就调用 `input.acquire()`，回 `taken`，进入 `Holding`。第 4 步的 60 秒短时 guard 随接棒结束释放；`peer_offline` 的长时 guard 不释放。最长等 8 秒。
-8. A 收到 `taken` 后进入 `Idle`。`peer_offline` 下长时 guard 仍保持到 B 离线；A 重新接棒成为持棒方时也不释放。`duration` 下第 5 步的 guard 到期后恢复睡眠。
+7. B 每 300 毫秒轮询一次 `get_input`，读到自己的编码就调用 `input.acquire()`，回 `taken`，进入 `Holding`。最长等 8 秒。默认保留第 4 步的保护至原定到期时间。
+8. A 收到 `taken` 后进入 `Idle`，默认立即允许自然睡眠，独立文件传输不受影响。
 9. A 超时没收到 `taken`（或 B 在此之前掉线、回 `abort`）：与写入报错一样，A 只读回输入源。确认在本机才收回键鼠并恢复持棒，否则进入 `Idle`，区分其他接口与位置未知，提示用显示器菜单恢复。禁止从非活跃口写回。第 2 步对非 Mac 离线直接切的那次不走这一步。B 轮询超时则回 `abort` 并进入 `Idle`。
 10. B 收到完整的参与者数据后调用对应参与者的 `unpack`（可能早于或晚于 `taken`）。交棒被中止时，B 丢弃未交付的数据。
 
@@ -359,7 +361,7 @@ code = 0x0F
 mode = "monitor_kvm"    # monitor_kvm | software（需再写 backend = "deskflow" | "native"）
 
 [power]
-stay_awake_until = "peer_offline"   # peer_offline | duration
+stay_awake_until = "on_demand"      # on_demand | peer_offline | duration
 stay_awake_secs = 300               # 仅 duration 模式使用
 wake_chain = ["wol", "hid_dongle", "prompt"]
 
@@ -403,7 +405,7 @@ wol_mac = "aa:bb:cc:dd:ee:ff"
 
 | 风险 | 影响 | 应对 |
 |---|---|---|
-| Wi-Fi 魔术包唤醒在部分环境失效（路由器不转发广播、长时间睡眠后网卡掉线、私有地址轮换等） | Mac 已经睡着时（Windows 刚开机等）只能开盖 | 默认策略让 Mac 在 Windows 在线期间不睡，覆盖日常使用；超过 1 小时睡眠待实测；HID 配件按需评估 |
+| Wi-Fi 魔术包唤醒在部分环境失效（路由器不转发广播、长时间睡眠后网卡掉线、私有地址轮换等） | Mac 睡着时可能需要开盖 | 提示手动唤醒；可显式选用 `peer_offline`；超过 1 小时睡眠待实测 |
 | 敏感剪贴板标记各平台不统一 | 可能误同步密码 | 跳过已知敏感标记，提供关闭同步的总开关 |
 | 合盖控制必须用 root（无需 root 的 IOKit 接口已证实无效） | 需要特权助手，安装体验变差；`SleepDisabled` 是持久的系统设置，残留会让 Mac 一直不睡 | 首次运行引导授权；guard 释放、agent 启动时都恢复（标记文件兜底） |
 | macOS 应用公证需要 Apple 开发者账号 | 未公证的应用首次打开会被拦 | 先在文档里写明处理方式，后续再申请账号 |

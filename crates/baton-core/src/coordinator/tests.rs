@@ -209,7 +209,7 @@ impl Default for Setup {
         Self {
             peer: "win",
             wake: None,
-            stay_awake_until: StayAwakeUntil::PeerOffline,
+            stay_awake_until: StayAwakeUntil::default(),
             pack: || Ok(None),
         }
     }
@@ -227,7 +227,6 @@ fn machine(name: &str, code: InputCode, monitor: &Arc<Monitor>, setup: Setup) ->
     let mut config = Config::default();
     config.display.input_code = Some(code);
     config.power.stay_awake_until = setup.stay_awake_until;
-    config.power.stay_awake_secs = 300;
     config.peers.push(PeerConfig {
         name: setup.peer.into(),
         address: None,
@@ -491,40 +490,46 @@ fn hands_off_both_ways() {
     assert_eq!(b.c.state(), AgentState::Holding);
     assert_eq!(a.probe.calls(), ["release"]);
     assert_eq!(b.probe.calls(), ["wake_display", "acquire"]);
-    assert!(
-        b.probe
-            .awake_requests
-            .lock()
-            .unwrap()
-            .contains(&Duration::from_secs(60))
+    assert!(a.probe.awake_requests.lock().unwrap().is_empty());
+    assert_eq!(
+        *b.probe.awake_requests.lock().unwrap(),
+        [Duration::from_secs(60)]
     );
-    assert_eq!(b.probe.guards(), 1, "接棒后对端仍在线，长时 guard 不释放");
+    assert_eq!(b.probe.guards(), 1, "接棒后保留剩余保护时间");
 
-    let later = now + Duration::from_secs(60);
+    let later = now + Duration::from_secs(5);
     hand_off(&mut b, &mut a, later);
     assert_eq!(monitor.current(), MAC);
     assert_eq!(a.c.state(), AgentState::Holding);
     assert_eq!(b.c.state(), AgentState::Idle);
     assert_eq!(
-        a.probe.guards(),
-        1,
-        "重新持棒时对端仍在线，不释放长时 guard"
+        *a.probe.awake_requests.lock().unwrap(),
+        [Duration::from_secs(60)]
     );
-    assert_eq!(b.probe.guards(), 1);
+    assert_eq!(a.probe.guards(), 1);
+    assert_eq!(b.probe.guards(), 0, "提前交出后释放接棒保护");
 }
 
 #[test]
-fn peer_online_holds_awake_without_handoff() {
+fn online_peers_can_sleep_by_default() {
     let monitor = Monitor::new(MAC, false);
-    let (a, _b, _now) = pair(&monitor, Setup::default(), Setup::default());
-    assert_eq!(*a.probe.awake_requests.lock().unwrap(), [Duration::MAX]);
-    assert_eq!(a.probe.guards(), 1);
+    let (a, b, _now) = pair(&monitor, Setup::default(), Setup::default());
+    assert!(a.probe.awake_requests.lock().unwrap().is_empty());
+    assert!(b.probe.awake_requests.lock().unwrap().is_empty());
+}
+
+fn peer_offline_policy() -> Setup {
+    Setup {
+        stay_awake_until: StayAwakeUntil::PeerOffline,
+        ..Setup::default()
+    }
 }
 
 #[test]
 fn taken_keeps_awake_while_peer_online() {
     let monitor = Monitor::new(MAC, false);
-    let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
+    let (mut a, mut b, now) = pair(&monitor, peer_offline_policy(), peer_offline_policy());
+    assert_eq!(*a.probe.awake_requests.lock().unwrap(), [Duration::MAX]);
     hand_off(&mut a, &mut b, now);
     assert_eq!(a.probe.guards(), 1, "交出后对端在线");
     assert_eq!(b.probe.guards(), 1, "接棒后对端在线");
@@ -551,7 +556,7 @@ fn network_wake_holds_briefly_and_lights_display() {
 #[test]
 fn network_wake_then_peer_online_upgrades_to_max() {
     let monitor = Monitor::new(MAC, false);
-    let mut a = machine("mac", MAC, &monitor, Setup::default());
+    let mut a = machine("mac", MAC, &monitor, peer_offline_policy());
     let b = machine(
         "win",
         WIN,
@@ -573,28 +578,27 @@ fn network_wake_then_peer_online_upgrades_to_max() {
 
 #[test]
 fn network_wake_bridges_late_disconnect_until_reconnect() {
-    let monitor = Monitor::new(MAC, false);
-    let (mut a, b, now) = pair(&monitor, Setup::default(), Setup::default());
+    let monitor = Monitor::new(WIN, false);
+    let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
     a.c.handle(Event::NetworkWake, now);
     assert_eq!(a.probe.calls(), ["wake_display"]);
     a.c.handle(Event::PeerOffline(b.id.clone()), now);
     assert_eq!(a.probe.guards(), 1, "睡前连接断开时仍有短时保护");
     online(&mut a, &b, now);
     assert_eq!(a.probe.guards(), 1);
+    assert_eq!(
+        *a.probe.awake_requests.lock().unwrap(),
+        [Duration::from_secs(60)]
+    );
+    b.c.handle(Event::Hotkey, now);
+    deliver(&b, &mut a, now);
+    assert_eq!(a.probe.guards(), 1, "接棒保护接替暗唤醒保护");
+    assert_eq!(
+        *a.probe.awake_requests.lock().unwrap(),
+        [Duration::from_secs(60); 2]
+    );
     a.c.handle(Event::PeerOffline(b.id.clone()), now);
-    assert_eq!(a.probe.guards(), 0);
-}
-
-#[test]
-fn stays_awake_until_receiver_goes_offline() {
-    let monitor = Monitor::new(MAC, false);
-    let (mut a, mut b, now) = pair(&monitor, Setup::default(), Setup::default());
-    hand_off(&mut a, &mut b, now);
-    assert_eq!(*a.probe.awake_requests.lock().unwrap(), [Duration::MAX]);
-    assert_eq!(a.probe.guards(), 1);
-
-    a.c.handle(Event::PeerOffline(b.id.clone()), now);
-    assert_eq!(a.probe.guards(), 0);
+    assert_eq!(a.probe.guards(), 0, "接棒中断不留保护");
 }
 
 #[test]
@@ -685,7 +689,7 @@ fn lost_taken_never_writes_back_even_when_inactive_ddc_is_allowed() {
         assert_eq!(monitor.writes.load(Ordering::SeqCst), 1);
         assert_eq!(a.c.state(), AgentState::Idle);
         assert_eq!(b.c.state(), AgentState::Holding);
-        assert_eq!(a.probe.guards(), 1);
+        assert_eq!(a.probe.guards(), 0);
         assert_eq!(a.probe.calls(), ["release"]);
         assert!(a.probe.notes().contains("显示器菜单"));
         assert_eq!(a.probe.notes().contains("位置未知"), !readable);
@@ -736,7 +740,7 @@ fn receiver_gives_up_when_picture_never_arrives() {
 
     b.c.tick(now + Duration::from_secs(8));
     assert_eq!(b.c.state(), AgentState::Idle);
-    assert_eq!(b.probe.guards(), 1, "画面没到，对端仍在线，长时 guard 保留");
+    assert_eq!(b.probe.guards(), 0, "接棒超时立即释放保护");
     assert_eq!(
         kinds(
             &b.probe

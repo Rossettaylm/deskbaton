@@ -23,8 +23,9 @@ port = 47800
 # token = "change-me"
 
 [power]
-# peer_offline：对端在线期间保持唤醒（自己持棒也不释放）；duration：交出后保持 stay_awake_secs 秒。
-stay_awake_until = "peer_offline"
+# on_demand：允许自然睡眠，按需保护接棒、网络唤醒重连和文件传输。
+# peer_offline：对端在线期间保持唤醒；duration：交出后保持 stay_awake_secs 秒。
+stay_awake_until = "on_demand"
 
 # 可选的兜底：配对后档案会记下对端的地址和 MAC，这里可以不写。
 [[peers]]

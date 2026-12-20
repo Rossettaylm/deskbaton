@@ -102,8 +102,7 @@ pub struct Coordinator {
     awake_for_peers: Option<AwakeGuard>,
     /// `duration`：交出控制权后按秒数计时的 guard。
     awake_after_handoff: Option<(DeviceId, AwakeGuard)>,
-    /// 网络暗唤醒后、对端尚未上线时的短时 guard。
-    dark_wake: Option<AwakeGuard>,
+    short_awake: Option<AwakeGuard>,
     /// 已中止的接棒，迟到的随身数据直接丢弃。
     discarded: Option<HandoffId>,
 }
@@ -124,7 +123,7 @@ impl Coordinator {
             phase_started: Instant::now(),
             awake_for_peers: None,
             awake_after_handoff: None,
-            dark_wake: None,
+            short_awake: None,
             discarded: None,
         }
     }
@@ -289,6 +288,9 @@ impl Coordinator {
                     }
                     self.send(&from, Message::Taken { handoff_id: id });
                     self.set_state(AgentState::Holding);
+                    if self.config.power.stay_awake_until == StayAwakeUntil::OnDemand {
+                        self.short_awake = awake;
+                    }
                     self.sync_awake();
                     self.advance(Phase::Received);
                     log::info!("已从 {} 接棒", from.0);
@@ -412,6 +414,7 @@ impl Coordinator {
             self.recover_after_switch(&format!("切换输入源失败：{e}"));
             return;
         }
+        self.short_awake = None;
         self.set_state(AgentState::Idle);
         let message = match wake {
             Ok(WakeOutcome::Sent) => {
@@ -450,7 +453,7 @@ impl Coordinator {
         self.known.insert(peer.clone(), merged);
         self.sync_awake();
         if self.awake_for_peers.is_some() {
-            self.dark_wake = None;
+            self.short_awake = None;
         }
         if let Some(Pending::Waking { target, deadline }) = &self.pending
             && *target == peer
@@ -621,13 +624,9 @@ impl Coordinator {
                 return;
             }
         }
-        let awake = match self.ports.power.stay_awake(self.timings.receiver_awake) {
-            Ok(guard) => Some(guard),
-            Err(e) => {
-                log::warn!("接棒前保持唤醒失败：{e}");
-                None
-            }
-        };
+        let awake = self
+            .hold_awake(self.timings.receiver_awake)
+            .or(self.short_awake.take());
         if let Err(e) = self.ports.power.wake_display() {
             log::warn!("点亮显示失败：{e}");
         }
@@ -684,6 +683,7 @@ impl Coordinator {
             return;
         }
         let awake = match self.config.power.stay_awake_until {
+            StayAwakeUntil::OnDemand => None,
             StayAwakeUntil::PeerOffline => {
                 self.sync_awake();
                 None
@@ -713,6 +713,7 @@ impl Coordinator {
                 awake,
                 ..
             }) if pending == id && target == *from => {
+                self.short_awake = None;
                 self.set_state(AgentState::Idle);
                 self.awake_after_handoff = awake.map(|guard| (target.clone(), guard));
                 self.advance(Phase::Completed);
@@ -861,7 +862,7 @@ impl Coordinator {
         }
         // 睡前的连接可能尚未超时，不能依赖它的长时 guard 覆盖重连窗口。
         if let Some(guard) = self.hold_awake(self.timings.receiver_awake) {
-            self.dark_wake = Some(guard);
+            self.short_awake = Some(guard);
             log::info!("网络唤醒，短时保持唤醒等待重连");
         }
     }

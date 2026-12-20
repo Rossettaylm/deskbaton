@@ -310,6 +310,8 @@ fn two_agents_hand_off_both_ways_over_tls() {
     wait_until("剪贴板到达 win", || {
         win.received.lock().unwrap().as_slice() == ["来自 mac"]
     });
+    assert_eq!(mac.guards.load(Ordering::SeqCst), 0);
+    assert_eq!(win.guards.load(Ordering::SeqCst), 0);
 
     mac.events.send(Event::Hotkey).unwrap();
     wait_until("交棒给 win", || {
@@ -317,16 +319,8 @@ fn two_agents_hand_off_both_ways_over_tls() {
             && win.state() == AgentState::Holding
             && mac.state() == AgentState::Idle
     });
-    assert_eq!(
-        mac.guards.load(Ordering::SeqCst),
-        1,
-        "交出后对端在线，保持唤醒"
-    );
-    assert_eq!(
-        win.guards.load(Ordering::SeqCst),
-        1,
-        "接棒后对端仍在线，长时 guard 不释放"
-    );
+    assert_eq!(mac.guards.load(Ordering::SeqCst), 0);
+    assert_eq!(win.guards.load(Ordering::SeqCst), 1, "接棒短时保护");
 
     win.events.send(Event::Hotkey).unwrap();
     wait_until("交棒回 mac", || {
@@ -348,12 +342,12 @@ fn two_agents_hand_off_both_ways_over_tls() {
     wait_until("剪贴板到达 mac", || {
         mac.received.lock().unwrap().as_slice() == ["来自 win"]
     });
-    assert_eq!(win.guards.load(Ordering::SeqCst), 1);
-    assert_eq!(mac.guards.load(Ordering::SeqCst), 1, "重新持棒时对端仍在线");
+    assert_eq!(win.guards.load(Ordering::SeqCst), 0);
+    assert_eq!(mac.guards.load(Ordering::SeqCst), 1, "接棒短时保护");
 
     mac.shutdown();
     win.shutdown();
-    assert_eq!(win.guards.load(Ordering::SeqCst), 0, "退出时释放保持唤醒");
+    assert_eq!(mac.guards.load(Ordering::SeqCst), 0, "退出时释放保持唤醒");
 }
 
 struct FakeClip(Mutex<ClipboardRead>);

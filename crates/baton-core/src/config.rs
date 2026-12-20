@@ -198,8 +198,9 @@ impl Default for PowerConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StayAwakeUntil {
-    /// 任一已配对对端在线就保持，自己持棒也不释放；最后一个对端离线才恢复睡眠。
     #[default]
+    OnDemand,
+    /// 任一已配对对端在线就保持，自己持棒也不释放；最后一个对端离线才恢复睡眠。
     PeerOffline,
     /// 保持 `stay_awake_secs` 秒。
     Duration,
@@ -261,6 +262,16 @@ mod tests {
     #[test]
     fn empty_config_uses_defaults() {
         assert_eq!(Config::from_toml_str("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn power_defaults_to_on_demand_but_respects_explicit_peer_offline() {
+        for source in ["", "[power]", "[power]\nstay_awake_until = 'on_demand'"] {
+            let config = Config::from_toml_str(source).unwrap();
+            assert_eq!(config.power.stay_awake_until, StayAwakeUntil::OnDemand);
+        }
+        let config = Config::from_toml_str("[power]\nstay_awake_until = 'peer_offline'").unwrap();
+        assert_eq!(config.power.stay_awake_until, StayAwakeUntil::PeerOffline);
     }
 
     #[test]

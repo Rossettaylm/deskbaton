@@ -16,7 +16,7 @@
 
 - 档案里 `platform` 为 Windows / Linux / 其它时：对端离线也直接 `set_input`，同时尽最大努力走唤醒链
 - 这样切过去之后不等 `taken`，超时不切回
-- Windows 的 `stay_awake` 真正阻止系统睡眠（对端在线期间）
+- Windows 的 `stay_awake` 只在需要保护时阻止系统睡眠
 
 **不做**
 
@@ -54,7 +54,7 @@
 
 ## 4. Windows `stay_awake`
 
-对端在线期间，Windows 按与 Mac 相同的 `stay_awake_until` 策略保持唤醒，避免人在 Mac 上用的时候 Windows 空闲睡死。`peer_offline` 下自己持棒也不释放，直到对端离线。
+Windows 与 Mac 默认按需保护接棒和文件传输，不因对端在线阻止空闲睡眠。只有显式选用 `peer_offline` 才保持到最后一个对端离线。
 
 - 用 `PowerCreateRequest` + `PowerSetRequest(PowerRequestSystemRequired)`，不要 `PowerRequestDisplayRequired`（共用屏已经在显示另一台）。
 - 多个 guard 走现有 `SharedSwitch`；最后一个释放时 `PowerClearRequest` 并关掉句柄。
@@ -84,5 +84,5 @@
 **硬件**
 
 - 🔧 Windows 关机后按电源、未进桌面，Mac 点 Windows，立刻看到开机或登录画面
-- 🔧 人在 Mac 上超过 Windows 空闲睡眠时间，Windows 不睡，能切回去
+- 🔧 人在 Mac 上超过 Windows 空闲睡眠时间，Windows 可自然睡眠，切回时按需唤醒
 - 合盖睡眠 Mac 从 Windows 切过去，仍走唤醒 + `prepare`（主设计验收清单第 2 项，不改）

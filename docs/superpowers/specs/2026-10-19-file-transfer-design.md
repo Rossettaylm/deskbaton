@@ -79,7 +79,7 @@
 
 ### 4.3 保持唤醒
 
-从同意（发送方收到 `file_accept`、接收方发出它）到会话结束，两端各持一把 `stay_awake(Duration::MAX)`，与 `power.stay_awake_until` 无关。系统级开关按进程内引用计数共用，与协调器的 guard 叠加。挂起阶段不持有：默认 `peer_offline` 下本来就醒着；`duration` 模式下若睡着，连接断开，请求按 4.2 作废。
+从同意（发送方收到 `file_accept`、接收方发出它）到会话结束，两端各持一把 `stay_awake(Duration::MAX)`，与 `power.stay_awake_until` 无关。系统级开关按进程内引用计数共用，与协调器的 guard 叠加。挂起阶段不持有；若自然睡眠导致连接断开，请求按 4.2 作废。
 
 ## 5. 协议（v6）
 
