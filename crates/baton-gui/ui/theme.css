@@ -40,8 +40,6 @@
   --panel-width: 360px;
   --radius-shell: 18px;
   --edge-gap: 6px;
-  --reveal-shift: 8px;
-  --reveal-ms: 500ms;
   --mono: "Martian Mono", -apple-system, "PingFang SC", "Microsoft YaHei", monospace;
   --sans: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
 }

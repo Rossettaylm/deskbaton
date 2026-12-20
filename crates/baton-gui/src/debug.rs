@@ -200,7 +200,7 @@ fn show(app: &AppHandle, window: &WebviewWindow, tab: Tab) -> Result<()> {
     let script = format!(
         r#"(() => {{
         const panel = document.getElementById('panel');
-        if (!panel?.classList.contains('reveal')) return false;
+        if (!panel || document.readyState !== 'complete') return false;
         const home = document.getElementById('home');
         const manage = document.getElementById('manage');
         const settings = '{id}' !== 'handoff';
@@ -209,9 +209,7 @@ fn show(app: &AppHandle, window: &WebviewWindow, tab: Tab) -> Result<()> {
         return home.hidden === settings
             && (!settings || manage.open === ('{id}' === 'devices'))
             && panel.getBoundingClientRect().width > 0
-            && document.fonts.status === 'loaded'
-            && !panel.getAnimations({{subtree:true}}).some(animation =>
-                animation.animationName === 'rise' && animation.playState !== 'finished');
+            && document.fonts.status === 'loaded';
     }})()"#
     );
     let deadline = Instant::now() + Duration::from_secs(5);

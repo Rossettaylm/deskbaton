@@ -52,6 +52,8 @@ DeskBaton（交棒）：局域网内多台电脑共用一台或多台显示器�
 
 ## 默认联调流程
 
+修复 bug 后，除非用户另有要求，默认连续完成本地验证、更新受影响的日常版、复核和自动提交并推送，不在修完代码或隔离测试通过后停下等确认。共用逻辑或界面改动更新 Mac 和 Windows 两端。遇到设备离线等阻塞时先尝试恢复，继续能安全完成的步骤，明确报告未完成项；不得跳过提交检查、打断正在进行的操作或夹带无关改动。
+
 日常迭代从 Mac 仓库根目录运行 [本地快速迭代脚本](scripts/dev.sh)，直接验证当前工作区（含未提交改动）。按改动选择最少的验证，不要求先提交、打包或等待云端 CI。详见[本地迭代设计](docs/superpowers/specs/2026-12-19-local-iteration-design.md)。
 
 1. 先跑受影响的本地测试。改部署脚本时跑 `python3 -B scripts/test_dev.py`。Mac 上可用 `scripts/check-windows.sh` 检查 Windows 目标。
@@ -66,7 +68,7 @@ DeskBaton（交棒）：局域网内多台电脑共用一台或多台显示器�
 
 日常迭代不推验证快照。需要云端验证才运行 `scripts/verify-ci.sh`（默认 Windows）或 `scripts/verify-ci.sh --full`（Windows 和 macOS）。安装器、睡眠助手或系统菜单注册改动单独用 `scripts/verify-ci.sh --pack windows`、`--pack macos` 或 `--pack all`。Windows 验证包会执行安装冒烟。相同代码和范围会复用有效结果，必要时在末尾加 `--force`。
 
-用户说提交时，agent 只写 Conventional Commits 信息（前缀 + 中文，如 `feat: 实现 Windows DDC 读写`），然后跑 `scripts/ship.sh`。不要自己 `git add` / `git commit` / `git push` / `gh workflow run`。
+修复 bug 后自动提交或用户明确要求提交时，agent 先核对工作区，再写 Conventional Commits 信息（前缀 + 中文，如 `feat: 实现 Windows DDC 读写`），然后跑 `scripts/ship.sh`。不要自己 `git add` / `git commit` / `git push` / `gh workflow run`。
 
 ```bash
 scripts/ship.sh "$(cat <<'EOF'

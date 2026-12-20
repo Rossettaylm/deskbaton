@@ -1751,13 +1751,6 @@ const panelObserver = new ResizeObserver(requestFit);
 panelObserver.observe($("panel"), { box: "border-box" });
 panelObserver.observe($("menu"), { box: "border-box" });
 
-function reveal() {
-  const panel = $("panel");
-  panel.classList.remove("reveal");
-  void panel.offsetWidth;
-  panel.classList.add("reveal");
-}
-
 $("gear").addEventListener("click", () => { settings(true); $("back").focus(); });
 $("peer-status").addEventListener("click", () => setPeerDetails($("peer-fields").hidden));
 $("back").addEventListener("click", () => { settings(false); $("gear").focus(); });
@@ -1846,9 +1839,9 @@ tauri.event.listen("panel-will-show", () => {
   refreshPick();
 });
 
+tauri.event.listen("panel-hidden", () => settings(false));
+
 tauri.event.listen("panel-shown", () => {
-  settings(false);
-  reveal();
   if (!document.documentElement.classList.contains("platform-windows")) {
     refreshPanel();
     refreshDevices();

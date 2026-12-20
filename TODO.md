@@ -46,7 +46,7 @@
 
 - [ ] 🔧 [配对](docs/superpowers/specs/2026-10-17-pairing-design.md)与[零配置](docs/superpowers/specs/2026-10-17-zero-config-design.md)合并验收。按现行双端同意流程验证防火墙开启时发现、拒绝与重试、重启重连、档案唤醒、重新识别和 P275MV 两端接口标识。
 - [ ] 🔧 [剪贴板与单页面板](docs/superpowers/specs/2026-12-19-clipboard-file-interaction-design.md)日常验收。离线只补最新有效内容、本机新复制保护、冲突、开关、敏感过滤、真实剪切、系统右键、任务变化时防误触。旧交棒打包和分页验收以当前设计取代。
-- [ ] 🔧 Windows 托盘浮层锚点正确、无首帧闪动，单页内容超出时可滚动。Mac 核对菜单栏定位。
+- [ ] 🔧 Windows 托盘浮层锚点正确，单页内容超出时可滚动。Mac 核对菜单栏定位。两端核对首次打开、从首页或设置页收起再打开时无闪动。
 - [ ] 🔧 [亮度与声音](docs/superpowers/specs/2026-10-27-display-levels-design.md)第 1–6 项。
 - [ ] 🔧 [文件快传](docs/superpowers/specs/2026-10-19-file-transfer-design.md)第 1–6 项中仍适用的场景，按当前单页面板验收。
 - [ ] 验证新版 macOS 和 Windows 安装包内的 CLI 与系统菜单入口，检查安装、升级和卸载。

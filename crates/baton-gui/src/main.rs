@@ -400,12 +400,12 @@ fn hide_panel(app: &AppHandle) {
     let Some(window) = app.get_webview_window(PANEL) else {
         return;
     };
-    if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
+    if window.is_visible().unwrap_or(false) && window.hide().is_ok() {
         *app.state::<LastHidden>()
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        let _ = app.emit_to(PANEL, "panel-hidden", ());
     }
 }
 
