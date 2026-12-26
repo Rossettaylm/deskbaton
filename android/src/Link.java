@@ -43,6 +43,8 @@ final class Link extends Thread {
     private final Socket raw = new Socket();
     private volatile boolean stopped;
     private volatile boolean follow;
+    private volatile boolean wakeSaved;
+    private boolean revoked;
     private long serial;
     private SSLSocket tls;
 
@@ -59,6 +61,9 @@ final class Link extends Thread {
     void follow(boolean enabled) {
         follow = enabled;
     }
+    void wakeSaved(boolean saved) {
+        wakeSaved = saved;
+    }
     void finish() {
         stopped = true;
         interrupt();
@@ -71,13 +76,18 @@ final class Link extends Thread {
         if (stopped || pair || !isAlive())
             return 0;
         try {
+            boolean returning = "return".equals(type);
+            if (returning)
+                type = "switch";
             JSONObject cmd = new JSONObject().put("type", type);
+            if (returning)
+                cmd.put("wait_for_target", true);
             long seq = ++serial;
             if (!"forget".equals(type))
                 cmd.put("seq", seq);
             if ("switch".equals(type))
                 cmd.put("target", target);
-            if ("switch".equals(type) || "game".equals(type))
+            if ("switch".equals(type) || "game".equals(type) || "activate".equals(type))
                 cmd.put("revision", revision);
             return outgoing.offer(new Command(cmd)) ? seq : 0;
         } catch (Exception e) {
@@ -97,7 +107,8 @@ final class Link extends Thread {
             case "version":
                 throw new Fault("版本不一致，请同步更新电脑和手机");
             case "unpaired":
-                throw new Fault("电脑已解除配对，请移除后重新添加");
+                revoked = true;
+                throw new Fault("电脑已解除配对");
             case "occupied":
                 throw new Fault("电脑已绑定手机，请先在电脑端解除配对");
             default:
@@ -186,8 +197,9 @@ final class Link extends Thread {
                 long sent = SystemClock.elapsedRealtime();
                 if (pending != null && sent - pending.queued >= 2000)
                     throw new Fault("请求已过期，请确认画面后再试");
-                JSONObject cmd = pending != null ? pending.body
-                                                 : new JSONObject().put("type", "poll").put("follow", follow);
+                JSONObject cmd = pending != null
+                    ? pending.body
+                    : new JSONObject().put("type", "poll").put("follow", follow).put("wake_saved", wakeSaved);
                 send(cmd);
                 JSONObject reply = read();
                 if ("forgotten".equals(reply.getString("type")) && "forget".equals(cmd.optString("type"))) {
@@ -206,6 +218,8 @@ final class Link extends Thread {
                 report.conflict = reply.getBoolean("conflict");
                 report.control = reply.getBoolean("control");
                 report.game = reply.getBoolean("game");
+                report.wake = reply.getBoolean("wake") && report.control;
+                report.peerOnline = peer != null && peer.getBoolean("online");
                 report.following = reply.getBoolean("following");
                 report.request = reply.getLong("request");
                 report.busy = reply.getBoolean("busy");
@@ -233,7 +247,7 @@ final class Link extends Thread {
             } catch (IOException ignored) {
             }
             String reason = message;
-            boolean removed = forgot;
+            boolean removed = forgot || revoked;
             ui.post(() -> {
                 if (!stopped)
                     listener.closed(this, reason, removed);

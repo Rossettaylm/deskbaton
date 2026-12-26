@@ -24,6 +24,11 @@ pub enum Event {
     HandoffTo(DeviceId),
     /// 显式复核画面，不改变输入源或键鼠。
     CheckPosition(u64),
+    /// 在目标电脑点亮输出，等待显示器搜源。不能改变输入源或键鼠。
+    PrepareDisplay {
+        revision: u64,
+        expires: std::time::Instant,
+    },
     /// 选择授权的外部预设。网络请求不能提供接口编码。
     SelectHdmi1 {
         request: u64,

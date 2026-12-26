@@ -41,12 +41,20 @@ enum Command {
     },
     Poll {
         follow: bool,
+        #[serde(default)]
+        wake_saved: bool,
+    },
+    Activate {
+        seq: u64,
+        revision: u64,
     },
     Check {
         seq: u64,
     },
     Switch {
         target: String,
+        #[serde(default)]
+        wait_for_target: bool,
         revision: u64,
         seq: u64,
     },
@@ -117,6 +125,8 @@ pub struct Grant {
     pub target: Option<Target>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdmi1: Option<InputCode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake: bool,
     #[serde(default)]
     pub permissions: Permissions,
 }
@@ -269,6 +279,8 @@ pub struct PhoneView {
     pub busy: bool,
     pub hdmi1_available: bool,
     pub hdmi1_enabled: bool,
+    pub wake_enabled: bool,
+    pub wake_saved: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -293,6 +305,8 @@ struct Access {
     online: u64,
     output: Option<String>,
     last_check: Option<Instant>,
+    last_activation: Option<(Instant, u64)>,
+    wake_saved: bool,
     last_switch: Option<Instant>,
 }
 
@@ -306,6 +320,15 @@ pub(super) struct Hub {
 }
 
 impl Hub {
+    fn wake_allowed(&self, shared: &Shared, grant: &Grant) -> bool {
+        grant.wake
+            && grant.permissions.control
+            && grant
+                .target
+                .as_ref()
+                .is_some_and(|target| target.resolve(&shared.store).is_some())
+    }
+
     fn hdmi1_preset(&self, shared: &Shared, grant: &Grant) -> Option<InputCode> {
         if !grant.permissions.control {
             return None;
@@ -341,6 +364,8 @@ impl Hub {
         access.grant = grant;
         access.output = None;
         access.online = 0;
+        access.wake_saved = false;
+        access.last_activation = None;
         self.signals.active.store(0, Ordering::Release);
         self.signals.clear();
         Ok(())
@@ -366,6 +391,7 @@ impl TcpPeerLink {
         grant.permissions.follow = false;
         grant.permissions.control = false;
         grant.hdmi1 = None;
+        grant.wake = false;
         grant.target = None;
         hub.reset(&mut a, Some(grant))?;
         drop(a);
@@ -412,6 +438,11 @@ impl TcpPeerLink {
             output: a.output.clone(),
             holding: self.local_state() == AgentState::Holding,
             busy: hub.handoffs.snapshot().busy,
+            wake_enabled: a
+                .grant
+                .as_ref()
+                .is_some_and(|g| hub.wake_allowed(&self.shared, g)),
+            wake_saved: a.wake_saved,
             hdmi1_available: a
                 .grant
                 .as_ref()
@@ -447,6 +478,7 @@ impl TcpPeerLink {
                 name: p.request.name.clone(),
                 target,
                 hdmi1: None,
+                wake: false,
                 permissions: approval.permissions,
             })
         } else {
@@ -459,7 +491,34 @@ impl TcpPeerLink {
         result
     }
 
+    pub fn set_phone_wake(&self, fp: &str, enabled: bool) -> Result<()> {
+        self.update_phone_grant(fp, |hub, grant| {
+            grant.wake = enabled;
+            if enabled && !hub.wake_allowed(&self.shared, grant) {
+                return Err(Error::Config("请先确认手机交棒授权和绑定的电脑".into()));
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_phone_hdmi1(&self, fp: &str, enabled: bool) -> Result<()> {
+        self.update_phone_grant(fp, |hub, grant| {
+            grant.hdmi1 = if enabled {
+                Some(hub.hdmi1_preset(&self.shared, grant).ok_or_else(|| {
+                    Error::Config("请检查交棒权限、HDMI 1 预设和显示器 KVM 模式".into())
+                })?)
+            } else {
+                None
+            };
+            Ok(())
+        })
+    }
+
+    fn update_phone_grant(
+        &self,
+        fp: &str,
+        update: impl FnOnce(&Hub, &mut Grant) -> Result<()>,
+    ) -> Result<()> {
         let hub = self.shared.phone.get().ok_or_else(invalid)?;
         let mut a = lock(&hub.access);
         let mut grant = a
@@ -467,14 +526,9 @@ impl TcpPeerLink {
             .clone()
             .filter(|g| g.fingerprint == fp)
             .ok_or_else(invalid)?;
-        grant.hdmi1 = if enabled {
-            Some(hub.hdmi1_preset(&self.shared, &grant).ok_or_else(|| {
-                Error::Config("请检查交棒权限、HDMI 1 预设和显示器 KVM 模式".into())
-            })?)
-        } else {
-            None
-        };
+        update(hub, &mut grant)?;
         save(&hub.path, Some(&grant))?;
+        a.wake_saved &= grant.wake;
         a.grant = Some(grant);
         drop(a);
         self.shared.phone_changed();

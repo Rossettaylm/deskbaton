@@ -12,7 +12,7 @@ final class Scenes {
         final long revision, received;
         String phase = "", output = "", run = "";
         long request;
-        boolean holding, conflict, busy, control, following, own, game;
+        boolean holding, conflict, busy, control, following, own, game, wake, peerOnline;
 
         Report(String id, String peer, long revision, long received) {
             this.id = id;

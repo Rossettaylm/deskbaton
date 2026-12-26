@@ -12,7 +12,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 
 final class Wire {
-    static final int VERSION = 10;
+    static final int VERSION = 11;
     private static final int CHANNEL = 4;
     private static final int MAX = 4096;
 

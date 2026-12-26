@@ -25,15 +25,26 @@ fn accepts_only_controller_frames_and_the_exact_phone_request_shape() {
     assert!(parse(&wire).is_err());
     wire.kind = 0;
     for invalid in [
+        json!({"type":"activate","revision":0,"seq":1,"target":"win"}),
+        json!({"type":"activate","revision":0,"seq":1,"wol_mac":"aa:bb:cc:dd:ee:ff"}),
         json!({"type":"game","revision":0,"seq":1,"input_code":17}),
         json!({"type":"game","revision":0,"seq":1,"target":"hdmi1"}),
         json!({"type":"switch","target":"win","revision":7,"seq":2,"input_code":27}),
+        json!({"type":"switch","target":"win","revision":7,"seq":2,"wait_for_target":1}),
         json!({"type":"prepare","handoff_id":10}),
         json!({"type":"poll","wave":[500,500]}),
     ] {
         wire.payload = serde_json::to_vec(&invalid).unwrap();
         assert!(parse(&wire).is_err());
     }
+    wire.payload = br#"{"type":"activate","seq":3,"revision":13}"#.to_vec();
+    assert!(matches!(
+        parse(&wire),
+        Ok(Command::Activate {
+            seq: 3,
+            revision: 13
+        })
+    ));
     wire.payload = br#"{"type":"game","seq":3,"revision":13}"#.to_vec();
     assert!(matches!(
         parse(&wire),
@@ -118,6 +129,7 @@ fn authorization_roundtrips_only_in_separate_phone_store_and_can_be_revoked() {
         name: "OnePlus".into(),
         target: None,
         hdmi1: None,
+        wake: false,
         permissions: Permissions {
             control: false,
             follow: false,
@@ -128,6 +140,17 @@ fn authorization_roundtrips_only_in_separate_phone_store_and_can_be_revoked() {
     let loaded = load(&path).unwrap().unwrap();
     assert_eq!(loaded.fingerprint, "a".repeat(64));
     assert!(!loaded.permissions.control);
+    assert!(!loaded.wake);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("wake"));
+    save(
+        &path,
+        Some(&Grant {
+            wake: true,
+            ..loaded
+        }),
+    )
+    .unwrap();
+    assert!(load(&path).unwrap().unwrap().wake);
     assert!(!dir.path().join("peers.toml").exists());
     save(&path, None).unwrap();
     assert!(load(&path).unwrap().is_none());
@@ -136,8 +159,8 @@ fn authorization_roundtrips_only_in_separate_phone_store_and_can_be_revoked() {
 }
 
 #[test]
-fn first_controller_frame_v10_has_a_distinct_channel_and_fixed_encoding() {
-    let msg = br#"{"type":"open","version":10,"name":"OnePlus","pair":false,"commit":""}"#;
+fn first_controller_frame_v11_has_a_distinct_channel_and_fixed_encoding() {
+    let msg = br#"{"type":"open","version":11,"name":"OnePlus","pair":false,"commit":""}"#;
     let frame = Frame {
         channel: ChannelId::CONTROLLER,
         kind: 0,

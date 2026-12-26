@@ -771,8 +771,15 @@ async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
                     .await
                     .map_err(|_| Error::Net("握手超时".into()))??;
                 if first.channel == ChannelId::CONTROLLER {
-                    return controller::serve_phone(&shared, &mut tls, buf, peer_fp, addr.ip())
-                        .await;
+                    return controller::serve_phone(
+                        &shared,
+                        &mut tls,
+                        buf,
+                        peer_fp,
+                        addr.ip(),
+                        local.ip(),
+                    )
+                    .await;
                 }
                 if shared.phone.get().is_some_and(|hub| hub.reserved(&peer_fp)) {
                     return Err(Error::Net("手机身份不能用于电脑连接".into()));

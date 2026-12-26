@@ -208,7 +208,9 @@ final class Panel extends ScrollView {
         if (stamp.equals(lastRender))
             return;
         lastRender = stamp;
-        boolean ready = "联动就绪".equals(badge), wait = "音箱待同步".equals(badge);
+        boolean ready = "联动就绪".equals(badge),
+                wait = "音箱待同步".equals(badge) || "等待画面".equals(badge) || "正在唤醒".equals(badge)
+            || "正在交棒".equals(badge);
         int tone = ready ? green : wait ? accent : sub;
         status.setText(badge);
         status.setTextColor(tone);

@@ -124,6 +124,20 @@ impl HandoffControl {
         self.reserve(&mut current, None, event).map(Some)
     }
 
+    pub fn prepare_display(&self, revision: u64) -> Result<bool> {
+        let current = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if current.busy || current.phase == Phase::Stopped || current.revision != revision {
+            return Ok(false);
+        }
+        self.events
+            .send(Event::PrepareDisplay {
+                revision,
+                expires: Instant::now() + std::time::Duration::from_secs(2),
+            })
+            .map_err(|_| Error::Config("交棒服务已停止".into()))?;
+        Ok(true)
+    }
+
     pub fn check_position(&self) -> Result<u64> {
         let mut current = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         if current.busy || current.phase == Phase::Stopped {

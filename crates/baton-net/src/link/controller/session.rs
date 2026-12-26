@@ -34,6 +34,7 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
     mut buf: Vec<u8>,
     fp: Fingerprint,
     addr: IpAddr,
+    local_ip: IpAddr,
 ) -> Result<()> {
     let hub = shared.phone.get().ok_or_else(invalid)?;
     if !local(addr) || shared.store.find(&fp).is_some() || fp == shared.identity.fingerprint {
@@ -56,7 +57,8 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(invalid());
     }
     let id = shared.next_session.fetch_add(1, Ordering::Relaxed);
-    let client = Client {
+    let mut client = Client {
+        wol_mac: None,
         shared,
         hub,
         fp,
@@ -112,6 +114,9 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
     if !client.activate() {
         return send(s, json!({"type":"unpaired"})).await;
     }
+    client.wol_mac = lock(&shared.me)
+        .wol_mac
+        .or_else(|| crate::iface::mac_for_local_ip(local_ip.to_canonical()));
     let mut cursor = Cursor::new(id, hub.handoffs.snapshot().request);
     let mut own = None;
     let name = shared.local_id();
@@ -132,10 +137,10 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
         let mut result = "ok";
         let mut reply = 0;
         match cmd {
-            Command::Poll { follow } => {
+            Command::Poll { follow, wake_saved } => {
                 let subscribe =
                     follow && grant.permissions.follow && client.target(&grant).is_some();
-                let changed = client.follow(subscribe)?;
+                let changed = client.follow(subscribe, wake_saved)?;
                 if changed {
                     let current = hub.handoffs.snapshot().request;
                     // 首次快照后，手机可能先发场景请求，再确认跟随订阅。
@@ -147,6 +152,10 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
                     client.check().await;
                 }
             }
+            Command::Activate { revision, seq } if cursor.accept(seq) => {
+                reply = seq;
+                result = client.prepare_display(revision)?;
+            }
             Command::Check { seq } if cursor.accept(seq) => {
                 reply = seq;
                 if !client.check().await {
@@ -155,12 +164,17 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
             }
             Command::Switch {
                 target,
+                wait_for_target,
                 revision,
                 seq,
             } if cursor.accept(seq) => {
                 reply = seq;
-                if let Some(request) = client.switch(Some(&target), revision)? {
+                if let Some(request) = client.switch(Some(&target), revision, wait_for_target)? {
                     own = Some(request);
+                    if wait_for_target {
+                        // 回程音源由手机依据目标端的输入回读决定，不能沿用写入事件。
+                        cursor.seen = request;
+                    }
                     result = "accepted";
                 } else {
                     result = "changed";
@@ -169,7 +183,7 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
             Command::Game { revision, seq } if cursor.accept(seq) => {
                 reply = seq;
                 own = None;
-                result = match client.switch(None, revision)? {
+                result = match client.switch(None, revision, false)? {
                     Some(request) => client.wait_for_hdmi1(request).await,
                     None => "changed",
                 };
@@ -196,6 +210,7 @@ struct Client<'a> {
     hub: &'a Hub,
     fp: Fingerprint,
     id: u64,
+    wol_mac: Option<baton_core::ids::MacAddr>,
 }
 
 impl Drop for Client<'_> {
@@ -208,6 +223,7 @@ impl Drop for Client<'_> {
         }
         if online {
             a.online = 0;
+            a.wake_saved = false;
             a.output = None;
             self.hub.signals.active.store(0, Ordering::Release);
         }
@@ -265,6 +281,7 @@ impl Client<'_> {
             return false;
         }
         a.online = self.id;
+        a.wake_saved = false;
         self.hub.signals.active.store(0, Ordering::Release);
         drop(a);
         self.shared.phone_changed();
@@ -290,13 +307,39 @@ impl Client<'_> {
         self.shared.phone_changed();
         Ok(())
     }
-    fn follow(&self, enabled: bool) -> Result<bool> {
-        let a = lock(&self.hub.access);
-        self.current(&a)?;
+    fn prepare_display(&self, revision: u64) -> Result<&'static str> {
+        let mut a = lock(&self.hub.access);
+        if !self.hub.wake_allowed(self.shared, self.current(&a)?) {
+            return Ok("changed");
+        }
+        if let Some((time, previous)) = a.last_activation
+            && time.elapsed() < Duration::from_secs(8)
+            && previous == revision
+        {
+            let state = self.hub.handoffs.snapshot();
+            return Ok(if !state.busy && state.revision == revision {
+                "recent"
+            } else {
+                "changed"
+            });
+        }
+        if !self.hub.handoffs.prepare_display(revision)? {
+            return Ok("changed");
+        }
+        a.last_activation = Some((Instant::now(), revision));
+        Ok("queued")
+    }
+
+    fn follow(&self, enabled: bool, saved: bool) -> Result<bool> {
+        let mut a = lock(&self.hub.access);
+        let grant = self.current(&a)?;
+        let saved = saved && self.wol_mac.is_some() && self.hub.wake_allowed(self.shared, grant);
+        let saved_changed = a.wake_saved != saved;
+        a.wake_saved = saved;
         let next = if enabled { self.id } else { 0 };
         let changed = self.hub.signals.active.swap(next, Ordering::AcqRel) != next;
         drop(a);
-        if changed {
+        if changed || saved_changed {
             self.shared.phone_changed()
         }
         Ok(changed)
@@ -363,7 +406,7 @@ impl Client<'_> {
         .unwrap_or("unknown")
     }
 
-    fn switch(&self, fp: Option<&str>, revision: u64) -> Result<Option<u64>> {
+    fn switch(&self, fp: Option<&str>, revision: u64, online_only: bool) -> Result<Option<u64>> {
         let mut a = lock(&self.hub.access);
         let grant = self.current(&a)?;
         if !grant.permissions.control
@@ -381,7 +424,7 @@ impl Client<'_> {
         };
         if lock(&self.shared.conns)
             .get(&peer.device_id())
-            .is_some_and(|c| !peer.matches(&c.fingerprint))
+            .map_or(online_only, |c| !peer.matches(&c.fingerprint))
         {
             return Ok(None);
         }
@@ -410,6 +453,7 @@ impl Client<'_> {
         let a = lock(&self.hub.access);
         let grant = self.current(&a)?;
         let target = self.target(grant);
+        let wake = self.hub.wake_allowed(self.shared, grant);
         let p = self.hub.handoffs.snapshot();
         let following =
             self.hub.signals.active.load(Ordering::Acquire) == self.id && target.is_some();
@@ -445,6 +489,7 @@ impl Client<'_> {
                 "phase":p.phase,"busy":p.busy,"holding":holding&&!conflict,"conflict":conflict,"peer":peer,
                 "control":grant.permissions.control&&target.is_some(),"following":following,
                 "game":self.hub.game_allowed(self.shared,grant),
+                "wake":wake, "wol_mac": if wake {self.wol_mac} else {None},
                 "output":a.output,"change":change,"own":own==Some(p.request)
             }),
         )

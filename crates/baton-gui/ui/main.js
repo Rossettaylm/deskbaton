@@ -32,7 +32,7 @@
  *             sessions: PairingSession[], candidates: Candidate[] }} Devices
  * @typedef {{control:boolean,follow:boolean,output:boolean}} PhonePermissions
  * @typedef {{id:number, fingerprint:string, name:string, code:string}} PhoneRequest
- * @typedef {{pending:PhoneRequest|null, online:boolean, following:boolean, output:string|null, hdmi1_available:boolean, hdmi1_enabled:boolean,
+ * @typedef {{pending:PhoneRequest|null, online:boolean, following:boolean, output:string|null, hdmi1_available:boolean, hdmi1_enabled:boolean, wake_enabled:boolean, wake_saved:boolean,
  *    grant:{name:string,fingerprint:string,target:{fingerprint:string}|null,permissions:PhonePermissions}|null}} PhoneView
  * @typedef {{ files: number, dirs: number, total_bytes: number, names: string[] }} OfferSummary
  * @typedef {{ id: number, peer: string, direction: "send" | "receive",
@@ -1408,24 +1408,29 @@ function phoneRequest(request, paired) {
       h("button",{class:"btn primary",onclick:()=>decide(true)},"核对并授权")));
 }
 
-/** @param {PhoneView} phone @param {string} fingerprint */
-function gameSwitch(phone, fingerprint) {
+/** @param {PhoneView} phone @param {string} fingerprint @param {"hdmi1" | "wake"} action */
+function phoneSwitch(phone, fingerprint, action) {
+  const wake = action === "wake";
+  const title = wake ? "允许手机唤醒本机" : "玩 Switch · 允许切到 HDMI 1";
   const input = /** @type {HTMLInputElement} */ (h("input", {
-    type: "checkbox", role: "switch", checked: phone.hdmi1_enabled,
-    disabled: !phone.hdmi1_available, "aria-label": "允许手机切到 HDMI 1",
+    type: "checkbox", role: "switch", checked: wake ? phone.wake_enabled : phone.hdmi1_enabled,
+    disabled: !wake && !phone.hdmi1_available, "aria-label": title,
   }));
   input.onchange = async () => {
     input.disabled = true;
     try {
-      await invoke("set_phone_hdmi1", { fingerprint, enabled: input.checked });
+      await invoke(wake ? "set_phone_wake" : "set_phone_hdmi1", { fingerprint, enabled: input.checked });
     } catch (e) {
       setNotice({ tone: "err", text: String(e) }, 5000);
     }
     await refreshPhone();
   };
-  const hint = phone.hdmi1_available ? "返回电脑可能要用显示器底部按键" : "请检查 HDMI 1 预设和显示器 KVM 模式";
+  const hint = wake
+    ? (phone.wake_saved ? "已保存网卡地址，关闭后手机联网时删除"
+       : phone.wake_enabled ? "等待手机保存本机网卡地址" : "手机会保存本机网卡地址，可在局域网内唤醒")
+    : (phone.hdmi1_available ? "返回时让 Switch 休眠，必要时按显示器按键" : "请检查 HDMI 1 预设和显示器 KVM 模式");
   return h("label", { class: "pref share-status" },
-    h("span", {}, "玩 Switch · 允许切到 HDMI 1", h("small", {}, hint)), input);
+    h("span", {}, title, h("small", {}, hint)), input);
 }
 
 /** @param {HTMLElement} box @param {HTMLElement} list */
@@ -1461,7 +1466,8 @@ function renderPhone(box,list){
       h("div",{class:"who"},h("b",{},grant.name),h("small",{},"手机 · "+status)),
       h("button",{class:"btn ghost"+(removing?" danger":""),onclick:revoke},removing?"确认解除":"解除配对")),
     h("div",{class:"peer-readings"},rights.join(" · ")),
-    grant.permissions.control && gameSwitch(phone, grant.fingerprint)));
+    grant.permissions.control && phoneSwitch(phone, grant.fingerprint, "wake"),
+    grant.permissions.control && phoneSwitch(phone, grant.fingerprint, "hdmi1")));
 }
 
 function renderDevices() {

@@ -56,6 +56,24 @@ final class Connections implements Link.Listener {
         return links.get(id);
     }
 
+    Computer computer(String id) {
+        return paired.get(id);
+    }
+
+    String wakeAddress(String id) {
+        return paired.containsKey(id) ? prefs.getString("wol." + id, "") : "";
+    }
+
+    boolean canWake(String id) {
+        return !wakeAddress(id).isEmpty();
+    }
+
+    void reconnect(String id) {
+        Computer pc = paired.get(id);
+        if (pc != null)
+            connect(pc);
+    }
+
     void start() {
         running = true;
         if (!paired.isEmpty())
@@ -113,6 +131,20 @@ final class Connections implements Link.Listener {
             return;
         boolean fresh = scenes.get(report.id, SystemClock.elapsedRealtime()) == null;
         scenes.received(report);
+        // 只有通过原证书校验的状态可更新地址。发现广播只用于尝试建立连接。
+        String address = report.wake && !data.isNull("wol_mac") ? data.optString("wol_mac") : "";
+        String saved = wakeAddress(report.id);
+        if (!saved.equals(address)) {
+            if (WakePacket.magic(address) == null)
+                address = "";
+            SharedPreferences.Editor edit = prefs.edit();
+            if (address.isEmpty())
+                edit.remove("wol." + report.id);
+            else
+                edit.putString("wol." + report.id, address);
+            edit.apply();
+        }
+        link.wakeSaved(!address.isEmpty());
         link.follow(ir && scenes.key(report.peer) != null && !report.id.equals(report.peer));
         errors.remove(report.id);
         if (fresh) {
@@ -203,7 +235,7 @@ final class Connections implements Link.Listener {
         actions.add(this::manual);
         names.add("刷新画面归属");
         actions.add(app::refresh);
-        names.add("联动说明与音源绑定");
+        names.add("接线与独立控制");
         actions.add(this::about);
         dialog = builder()
                      .setTitle("设备与联动")
@@ -220,16 +252,27 @@ final class Connections implements Link.Listener {
 
     private void about() {
         dismiss();
-        dialog =
+        AlertDialog.Builder page =
             builder()
-                .setTitle("音箱跟随电脑")
-                .setMessage("在两台电脑上分别核对配对码，授权交棒和前台跟随。回到首页后，将手机顶部对准主音箱"
-                            + "。\n\nWindows · LINE 1\nMac · 蓝牙\n玩 Switch · 先唤醒主机。在电脑端单独授权 "
-                            + "HDMI 1 后，写入成功才发 LINE 2。返回时在显示器选择 USB-C 或 "
-                            + "DP，再刷新画面归属。\n\n电脑切换成功写入后，手机只发一次选源指令。红外无法确认"
-                            + "音箱是否收到。锁屏或断线后不补发，可以手动同步。")
-                .setPositiveButton("知道了", null)
-                .show();
+                .setTitle("接线与独立控制")
+                .setMessage("Mac　USB-C　·　蓝牙\nWindows　DP　·　光纤转 LINE 1\nSwitch　HDMI 1　·　3.5 mm "
+                            + "转 LINE 2\n\n"
+                    + "首页点电脑会联动画面和音箱。用手柄先唤醒 Switch 再点「玩 "
+                      + "Switch」。返回时先点电脑，再让 Switch 休眠。未自动返回时按显示器按键选源。\n\n"
+                    + "在电脑上开启「允许手机唤醒本机」，连接后这里会出现只唤醒按钮。首页的音源和音量可独立遥"
+                      + "控。")
+                .setPositiveButton("关闭", null);
+        long now = SystemClock.elapsedRealtime();
+        for (Computer pc : paired.values()) {
+            Scenes.Report state = scenes.get(pc.id, now);
+            if (state == null ? !canWake(pc.id) : !state.wake)
+                continue;
+            if ("macos".equals(pc.platform))
+                page.setNeutralButton("只唤醒 Mac", (d, i) -> app.wakeOnly(pc));
+            else
+                page.setNegativeButton("只唤醒 Windows", (d, i) -> app.wakeOnly(pc));
+        }
+        dialog = page.show();
     }
 
     private void detail(Computer pc) {
@@ -242,8 +285,12 @@ final class Connections implements Link.Listener {
                   + " · " + (s.game ? "已授权 HDMI 1" : "未授权 HDMI 1"));
         dialog = builder()
                      .setTitle(pc.name)
-                     .setMessage(status + "\n" + pc.address + " · " + pc.label() + " 对应 "
-                         + pc.defaultKey().label + output + "\n\n电脑指纹\n" + pc.id)
+                     .setMessage(status + "\n"
+                         + (canWake(pc.id)             ? "已保存局域网唤醒地址"
+                                 : s != null && s.wake ? "可点亮输出，未获得唤醒地址"
+                                                       : "未开启手机唤醒")
+                         + "\n" + pc.address + " · " + pc.label() + " 对应 " + pc.defaultKey().label
+                         + output + "\n\n电脑指纹\n" + pc.id)
                      .setNegativeButton("返回", (d, i) -> devices())
                      .setNeutralButton("解除配对", (d, i) -> unpair(pc))
                      .setPositiveButton("重新连接",
@@ -288,7 +335,7 @@ final class Connections implements Link.Listener {
         scenes.unbind(pc.id);
         for (Link other : links.values()) other.follow(false);
         errors.remove(pc.id);
-        prefs.edit().remove(pc.platform).remove("seen." + pc.id).apply();
+        prefs.edit().remove(pc.platform).remove("seen." + pc.id).remove("wol." + pc.id).apply();
         app.onDisconnected(pc.id);
     }
 

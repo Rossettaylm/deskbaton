@@ -103,6 +103,17 @@ pub fn decide_phone(
 }
 
 #[tauri::command]
+pub fn set_phone_wake(
+    slot: State<'_, AgentSlot>,
+    fingerprint: String,
+    enabled: bool,
+) -> Result<(), String> {
+    link(&slot)?
+        .set_phone_wake(&fingerprint, enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn set_phone_hdmi1(
     slot: State<'_, AgentSlot>,
     fingerprint: String,

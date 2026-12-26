@@ -31,6 +31,12 @@ pub enum Command {
     },
     /// 立即解除本机与这部手机的配对
     RevokePhone { fingerprint: String },
+    /// 允许或停止向已核对身份的手机提供本机唤醒地址和点亮输出权限
+    PhoneWake {
+        fingerprint: String,
+        #[arg(value_parser = ["on", "off"])]
+        mode: String,
+    },
     /// 授权或停用手机「玩 Switch」选择本机 HDMI 1 预设，回程可能需要显示器按键
     PhoneHdmi1 {
         fingerprint: String,
@@ -68,6 +74,7 @@ enum Request {
     ApprovePhone { approval: baton_net::Approval },
     RevokePhone { fingerprint: String },
     PhoneHdmi1 { fingerprint: String, enabled: bool },
+    PhoneWake { fingerprint: String, enabled: bool },
     Devices,
     ShareStatus { fingerprint: String, enabled: bool },
     Send { device: Target, paths: Vec<PathBuf> },
@@ -107,6 +114,13 @@ pub fn start(agent: &Agent, lab: bool) -> Result<control::Server> {
             Request::RevokePhone { fingerprint } => {
                 link.revoke_phone(&fingerprint)?;
                 Ok(json!(true))
+            }
+            Request::PhoneWake {
+                fingerprint,
+                enabled,
+            } => {
+                link.set_phone_wake(&fingerprint, enabled)?;
+                Ok(json!(link.phone().wake_enabled))
             }
             Request::PhoneHdmi1 {
                 fingerprint,
@@ -236,6 +250,25 @@ impl Command {
                 println!("已解除手机配对");
                 return Ok(());
             }
+            Self::PhoneWake { fingerprint, mode } => {
+                let enabled = mode == "on";
+                let result = call(Request::PhoneWake {
+                    fingerprint,
+                    enabled,
+                })?;
+                if result.as_bool() != Some(enabled) {
+                    return Err(Error::Config("唤醒授权状态已变化，请重新核对".into()));
+                }
+                println!(
+                    "{}",
+                    if enabled {
+                        "已允许手机保存网卡地址并唤醒本机"
+                    } else {
+                        "已关闭手机唤醒权限，手机下次连接时清除地址"
+                    }
+                );
+                return Ok(());
+            }
             Self::PhoneHdmi1 { fingerprint, mode } => {
                 let enabled = mode == "on";
                 let result = call(Request::PhoneHdmi1 {
@@ -336,6 +369,22 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_wake_grant_cannot_specify_a_network_address() {
+        assert!(
+            serde_json::from_str::<Request>(
+                r#"{"op":"phone_wake","fingerprint":"x","enabled":true}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_str::<Request>(
+                r#"{"op":"phone_wake","fingerprint":"x","enabled":true,"ip":"10.0.0.1"}"#
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn local_phone_approval_requires_the_reviewed_identity_and_code() {
         assert!(

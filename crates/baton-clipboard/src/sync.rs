@@ -67,7 +67,7 @@ mod tests {
     use super::*;
     #[test]
     fn v7_stable_metadata() {
-        assert_eq!(baton_core::protocol::PROTOCOL_VERSION, 10);
+        assert_eq!(baton_core::protocol::PROTOCOL_VERSION, 11);
         let v = Version { epoch: 1, seq: 2 };
         let h = Header::State {
             version: v,

@@ -217,6 +217,20 @@ impl Coordinator {
             Event::Hotkey => self.on_handoff_request(None, now),
             Event::HandoffTo(target) => self.on_handoff_request(Some(target), now),
             Event::SelectHdmi1 { request, expires } => self.select_hdmi1(request, expires, now),
+            Event::PrepareDisplay { revision, expires } => {
+                let current = self
+                    .progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if now < expires
+                    && self.pending.is_none()
+                    && !current.busy
+                    && current.revision == revision
+                {
+                    drop(current);
+                    self.on_network_wake();
+                }
+            }
             Event::CheckPosition(ticket) => {
                 if self.pending.is_none()
                     && !self

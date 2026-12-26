@@ -4,7 +4,7 @@ use crate::files::{OfferSummary, RejectReason, SessionId};
 use crate::ids::{DeviceId, HandoffId, InputCode, MacAddr, Platform};
 use crate::state::AgentState;
 
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// agent 之间的消息。交棒流程见 `docs/superpowers/specs/2026-10-16-deskbaton-design.md`，
 /// 握手与配对见 `docs/superpowers/specs/2026-10-17-pairing-design.md`。
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn wire_format_is_stable() {
-        assert_eq!(PROTOCOL_VERSION, 10);
+        assert_eq!(PROTOCOL_VERSION, 11);
         let json = serde_json::to_string(&Message::Prepare {
             handoff_id: HandoffId(1),
         })
@@ -206,7 +206,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&hello).unwrap(),
-            r#"{"type":"hello","device_id":"mac","protocol_version":10,"platform":"macos","input_code":27,"wol_mac":"aa:bb:cc:dd:ee:ff","listen_port":47800}"#
+            r#"{"type":"hello","device_id":"mac","protocol_version":11,"platform":"macos","input_code":27,"wol_mac":"aa:bb:cc:dd:ee:ff","listen_port":47800}"#
         );
         assert_eq!(
             serde_json::to_string(&Message::InputCode {
@@ -259,7 +259,7 @@ mod tests {
                 token: "ff".into()
             })
             .unwrap(),
-            r#"{"type":"file_hello","protocol_version":10,"session_id":3,"token":"ff"}"#
+            r#"{"type":"file_hello","protocol_version":11,"session_id":3,"token":"ff"}"#
         );
         assert_eq!(
             serde_json::to_string(&Message::FilePull {
@@ -276,7 +276,7 @@ mod tests {
                 token: "ff".into()
             })
             .unwrap(),
-            r#"{"type":"file_pull_hello","protocol_version":10,"session_id":3,"token":"ff"}"#
+            r#"{"type":"file_pull_hello","protocol_version":11,"session_id":3,"token":"ff"}"#
         );
         let unknown: Message =
             serde_json::from_str(r#"{"type":"file_reject","session_id":3,"reason":"later"}"#)

@@ -11,7 +11,7 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d "$out/compile.XXXXXXXX")"
 mkdir -p "$work"/{classes,tests,dex}
-javac --release 8 -Xlint:-options -encoding UTF-8 -d "$work/tests" "$base"/src/{Nec,Remote}.java src/{Wire,Scenes}.java tests/SceneTest.java
+javac --release 8 -Xlint:-options -encoding UTF-8 -d "$work/tests" "$base"/src/{Nec,Remote}.java src/{Wire,Scenes,WakePacket,ReturnPlan}.java tests/{SceneTest,ReturnTest}.java
 java -cp "$work/tests" org.deskbaton.irprobe.SceneTest
 bash "$base/build.sh" --test
 if [[ "${1:-}" == "--test" ]]; then exit 0; fi

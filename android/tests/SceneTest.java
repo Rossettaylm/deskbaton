@@ -14,9 +14,31 @@ public final class SceneTest {
         if (!v)
             throw new AssertionError(label);
     }
+    private static void wakePacket() {
+        byte[] packet = WakePacket.magic("02:11:22:33:44:55");
+        check(packet.length == 102, "标准 WoL 长度");
+        check(Wire.hex(Arrays.copyOf(packet, 6)).equals("ffffffffffff"), "WoL 同步头");
+        for (int i = 6; i < packet.length; i += 6)
+            check(Wire.hex(Arrays.copyOfRange(packet, i, i + 6)).equals("021122334455"), "只唤醒目标网卡");
+        for (String bad : new String[] {"", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "01:00:00:00:00:01",
+                 "0A:GG:0D:00:00:01", "00:11:22:33:44"})
+            check(WakePacket.magic(bad) == null, "拒绝无效、组播和广播的网卡地址");
+        byte[] ip = {10, 2, 3, (byte) 170};
+        byte[] broadcast = WakePacket.broadcast(ip, 26, "10.2.3.145");
+        check(Arrays.equals(broadcast, new byte[] {10, 2, 3, (byte) 191}), "按手机的掩码算广播地址");
+        for (String bad : new String[] {"8.8.8.8", "10.2.3.002", "10.2.3.70", "10.2.3.128", "10.2.3.191",
+                 "10.2.3.170", "example.org"})
+            check(WakePacket.broadcast(ip, 26, bad) == null, "拒绝非本网段主机 " + bad);
+        check(WakePacket.broadcast(ip, 0, "10.2.3.145") == null, "拒绝无效子网");
+        check(WakePacket.broadcast(ip, 32, "10.2.3.145") == null, "拒绝点对点");
+        check(WakePacket.broadcast(new byte[16], 24, "10.2.3.145") == null, "只处理本地 IPv4");
+    }
+
     public static void main(String[] args) throws Exception {
+        wakePacket();
+        ReturnTest.run();
         check("956131".equals(Wire.code(filled(1), filled(2), filled(3), filled(4))), "配对协议");
-        check(Wire.VERSION == 10, "HDMI 1 版本");
+        check(Wire.VERSION == 11, "手机唤醒版本");
         check("00010aff".equals(Wire.hex(new byte[] {0, 1, 10, -1})), "证书指纹");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Wire.send(out, "一");

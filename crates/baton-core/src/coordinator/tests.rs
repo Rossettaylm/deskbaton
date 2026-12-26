@@ -424,6 +424,33 @@ fn phone_cannot_claim_a_queued_desktop_request_or_use_an_old_snapshot() {
 }
 
 #[test]
+fn phone_preparation_only_lights_the_local_output_and_expires() {
+    let monitor = Monitor::new(WIN, false);
+    let mut m = machine("mac", MAC, &monitor, Setup::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctrl = m.c.handoff_control(tx);
+    assert!(!ctrl.prepare_display(99).unwrap());
+    assert!(ctrl.prepare_display(0).unwrap());
+    m.c.handle(
+        rx.try_recv().unwrap(),
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(m.probe.calls().is_empty());
+    assert!(ctrl.prepare_display(0).unwrap());
+    m.c.handle(rx.try_recv().unwrap(), Instant::now());
+    assert_eq!(m.probe.calls(), ["wake_display"]);
+    assert_eq!(m.probe.guards(), 1);
+    assert_eq!(m.c.state(), AgentState::Idle);
+    assert_eq!(monitor.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(ctrl.snapshot().request, 0);
+    assert!(ctrl.prepare_display(0).unwrap());
+    let queued = ctrl.request(None).unwrap();
+    assert!(!ctrl.prepare_display(queued.revision).unwrap());
+    m.c.handle(rx.try_recv().unwrap(), Instant::now());
+    assert_eq!(m.probe.calls(), ["wake_display"]);
+}
+
+#[test]
 fn explicit_position_check_reads_after_manual_switch_and_never_writes() {
     let display = Monitor::new(MAC, false);
     let (mut mac, _, now) = pair(&display, Setup::default(), Setup::default());
