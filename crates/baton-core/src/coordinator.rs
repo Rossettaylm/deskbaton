@@ -216,6 +216,22 @@ impl Coordinator {
         match event {
             Event::Hotkey => self.on_handoff_request(None, now),
             Event::HandoffTo(target) => self.on_handoff_request(Some(target), now),
+            Event::SelectHdmi1 { request, expires } => self.select_hdmi1(request, expires, now),
+            Event::CheckPosition(ticket) => {
+                if self.pending.is_none()
+                    && !self
+                        .progress
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .busy
+                {
+                    let _ = self.refresh_state();
+                    self.progress
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .checked = ticket;
+                }
+            }
             Event::LocalInputCode(code) => self.on_local_input_code(code),
             Event::LocalName(name) => self.me = name,
             Event::PeerOnline(info) => self.on_peer_online(info, now),
@@ -386,6 +402,55 @@ impl Coordinator {
             Ok(WakeOutcome::NeedsUser(message)) => self.fail(&message),
             Err(e) => self.fail(&format!("{} 不在线，且无法唤醒：{e}", target.0)),
         }
+    }
+
+    fn select_hdmi1(&mut self, request: u64, expires: Instant, now: Instant) {
+        {
+            let p = self
+                .progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if p.request != request || p.phase != Phase::Queued || self.pending.is_some() {
+                return;
+            }
+        }
+        self.begin(Phase::Checking, None);
+        if now >= expires || self.state != AgentState::Holding {
+            self.fail("请求已过期或本机未持棒，请确认当前电脑");
+            return;
+        }
+        let Some(code) = self.config.hdmi1_preset().filter(|code| {
+            self.my_code != Some(*code)
+                && !self
+                    .known
+                    .values()
+                    .any(|peer| peer.input_code == Some(*code))
+        }) else {
+            self.fail("HDMI 1 未配置或与电脑接口冲突，请检查显示器配置");
+            return;
+        };
+        self.advance(Phase::SelectingHdmi1);
+        let display = match self.confirm_source(code) {
+            Ok(display) => display,
+            Err(reason) => {
+                self.fail(reason);
+                return;
+            }
+        };
+        if Instant::now() >= expires {
+            self.fail("确认输入源超时，未切换 HDMI 1");
+            return;
+        }
+        if let Err(e) = self.ports.display.set_input(&display, code) {
+            self.recover_after_switch(&format!("请求 HDMI 1 失败：{e}"));
+            return;
+        }
+        self.short_awake = None;
+        self.set_state(AgentState::Idle);
+        self.finish(
+            Phase::Hdmi1Requested,
+            "已请求 HDMI 1，返回电脑请用显示器按键选源",
+        );
     }
 
     /// 非 Mac 离线对端：切输入源，不等待对方 agent。

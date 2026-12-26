@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn wire_format_and_control_priority() {
-        assert_eq!(baton_core::protocol::PROTOCOL_VERSION, 8);
+        assert_eq!(baton_core::protocol::PROTOCOL_VERSION, 10);
         let sample = frame(Some(DeviceStatus {
             ac: Some(true),
             battery: Some(0),

@@ -19,6 +19,21 @@ static AudioDeviceID default_output(void) {
     return device;
 }
 
+int32_t deskbaton_audio_output(char *name, uint32_t capacity) {
+    AudioDeviceID device = default_output();
+    if (device == kAudioObjectUnknown) return DESKBATON_ERR_NOT_FOUND;
+    AudioObjectPropertyAddress address = {
+        kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+    };
+    CFStringRef value = NULL;
+    UInt32 size = sizeof(value);
+    if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &value) != noErr || !value)
+        return DESKBATON_ERR_IO;
+    Boolean ok = CFStringGetCString(value, name, capacity, kCFStringEncodingUTF8);
+    CFRelease(value);
+    return ok ? DESKBATON_OK : DESKBATON_ERR_IO;
+}
+
 static bool writable(AudioDeviceID device, const AudioObjectPropertyAddress *address) {
     Boolean settable = false;
     return AudioObjectHasProperty(device, address) &&

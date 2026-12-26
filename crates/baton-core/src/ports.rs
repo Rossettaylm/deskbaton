@@ -200,3 +200,8 @@ pub trait ClipboardAccess: Send + Sync {
 pub trait StatusSource: Send + Sync {
     fn sample(&self) -> Result<crate::state::DeviceStatus>;
 }
+
+/// 只读系统默认播放设备名称，不推断外部音箱的实际输入。
+pub trait AudioOutput: Send + Sync {
+    fn output_name(&self) -> Result<String>;
+}

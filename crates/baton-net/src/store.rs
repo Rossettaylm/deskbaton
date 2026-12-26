@@ -262,7 +262,7 @@ impl PeerStore {
     }
 }
 
-fn save_atomic(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn save_atomic(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
     }

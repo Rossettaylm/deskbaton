@@ -138,6 +138,9 @@ where
         peer_addr,
     )?;
     let name = info.device_id.clone();
+    if shared.phone.get().is_some_and(|hub| hub.reserved(&peer_fp)) {
+        return Err(Error::Net("手机身份不能加入电脑配对".into()));
+    }
 
     let unexpected_peer = intent.expect_fp.is_some_and(|fp| fp != peer_fp)
         || intent.expect_name.as_ref().is_some_and(|n| *n != name);
@@ -256,6 +259,9 @@ where
 
     let result = result.and_then(|()| {
         if pin {
+            if shared.phone.get().is_some_and(|hub| hub.reserved(&peer_fp)) {
+                return Err(Error::Net("手机身份不能加入电脑配对".into()));
+            }
             shared.store.upsert(PairedPeer::new(&name.0, &peer_fp))?;
             if session.is_none() {
                 log::info!("已通过预共享令牌与 {} 配对", name.0);

@@ -113,8 +113,16 @@ impl Agent {
         if lab.is_some() {
             link_config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
             #[cfg(test)]
-            if let Some(addr) = lab.as_ref().and_then(|side| side.test_address) {
-                link_config.listen = addr;
+            if let Some(side) = &lab {
+                if let Some(addr) = side.test_address {
+                    link_config.listen = addr;
+                } else {
+                    link_config.me.platform = Some(if side.is_local() {
+                        Platform::Macos
+                    } else {
+                        Platform::Windows
+                    });
+                }
             }
             link_config.discovery = false;
             link_config.status_source = Some(Arc::new(lab::Power));
@@ -185,6 +193,7 @@ impl Agent {
                 },
             },
         );
+        let phone_events = Arc::new(baton_net::ControllerEvents::default());
         let ports = Ports {
             display: match &lab {
                 Some(side) => Box::new(side.display.clone()),
@@ -194,14 +203,22 @@ impl Agent {
             input: baton_input::router_for(&config.input),
             wake: WakeChain::from_config(&config.power.wake_chain, baton_power::available_wakers()),
             link: Arc::clone(&link) as Arc<dyn baton_core::ports::PeerLink>,
-            participants: vec![bridge.clone()],
-            notifier: Box::new(SharedNotifier(notifier)),
+            participants: vec![bridge.clone(), phone_events.clone()],
+            notifier: Box::new(SharedNotifier(notifier, phone_events.clone())),
         };
         let display_mode = config.display.mode;
         let coordinator = Coordinator::new(me.clone(), config, ports)
             .with_known_peers(known)
             .with_input_code(my_code);
         let handoffs = coordinator.handoff_control(events.clone());
+        let audio: Arc<dyn baton_core::ports::AudioOutput> = if lab.is_some() {
+            Arc::new(lab::Power)
+        } else {
+            Arc::new(baton_display::SystemOutput)
+        };
+        if let Err(e) = link.enable_phone(&data_dir, handoffs.clone(), phone_events, audio) {
+            log::warn!("未启用手机联动：{e}");
+        }
         let coordinator = thread::Builder::new()
             .name("coordinator".into())
             .spawn(move || {
@@ -471,7 +488,7 @@ pub fn hostname() -> String {
     name.trim_end_matches(".local").to_owned()
 }
 
-struct SharedNotifier(Arc<dyn Notifier>);
+struct SharedNotifier(Arc<dyn Notifier>, Arc<baton_net::ControllerEvents>);
 
 impl Notifier for SharedNotifier {
     fn notify(&self, message: &str) {
@@ -479,6 +496,7 @@ impl Notifier for SharedNotifier {
     }
 
     fn handoff_changed(&self, progress: &HandoffProgress) {
+        self.1.observe(progress);
         self.0.handoff_changed(progress);
     }
 }

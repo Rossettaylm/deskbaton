@@ -279,6 +279,14 @@ fn to_display_infos(raw: &[RawDisplayInfo]) -> Vec<DisplayInfo> {
         .collect()
 }
 
+pub(crate) fn output_name() -> Result<String> {
+    let mut name = [0; 1024];
+    // SAFETY: name 在调用期间可写，提供了数组实际容量，原生侧不保留指针。
+    let rc = unsafe { sys::deskbaton_audio_output(name.as_mut_ptr(), name.len() as u32) };
+    audio_result(rc, "读取默认音频输出")?;
+    Ok(text(&name))
+}
+
 fn text(field: &[std::ffi::c_char]) -> String {
     let bytes: Vec<u8> = field
         .iter()

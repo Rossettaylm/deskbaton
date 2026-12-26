@@ -268,6 +268,30 @@ impl Drop for Com {
     }
 }
 
+pub(crate) fn output_name() -> Result<String> {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::System::Com::STGM_READ;
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToString};
+    let _com = Com::init();
+    // SAFETY: COM 套间在所有接口之后释放，只读属性，复制字符串后释放返回的 PROPVARIANT。
+    unsafe {
+        let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .map_err(|e| audio_error("打开音频设备列表", e))?;
+        let mut value = e
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .and_then(|endpoint| endpoint.OpenPropertyStore(STGM_READ))
+            .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+            .map_err(|e| audio_error("获取默认音频输出", e))?;
+        let mut name = [0u16; 512];
+        let copied = PropVariantToString(&value, &mut name);
+        let _ = PropVariantClear(&mut value);
+        copied.map_err(|e| audio_error("读取音频设备名称", e))?;
+        Ok(String::from_utf16_lossy(
+            &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())],
+        ))
+    }
+}
+
 fn default_endpoint() -> Result<IAudioEndpointVolume> {
     // SAFETY: 调用方持有 Com，端点接口在退出 COM 套间之前释放。
     unsafe {

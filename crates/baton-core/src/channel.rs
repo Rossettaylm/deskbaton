@@ -14,4 +14,6 @@ impl ChannelId {
     pub const FILE: Self = Self(2);
     /// 独立于交棒的基础状态快照。
     pub const STATUS: Self = Self(3);
+    /// 仅用于独立的手机控制器 TLS 会话。
+    pub const CONTROLLER: Self = Self(4);
 }

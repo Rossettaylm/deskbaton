@@ -16,6 +16,7 @@ use crate::{Agent, Options, lock};
 
 const LOCAL: InputCode = InputCode(1);
 const REMOTE: InputCode = InputCode(2);
+const GAME: InputCode = InputCode(3);
 const PEER: &str = "Lab-Peer";
 
 #[derive(Clone)]
@@ -53,7 +54,7 @@ impl DisplayControl for Monitor {
 
     fn set_input(&self, _: &DisplayId, input: InputCode) -> Result<()> {
         let mut current = lock(&self.current);
-        if *current != self.mine || !matches!(input, LOCAL | REMOTE) {
+        if *current != self.mine || !matches!(input, LOCAL | REMOTE | GAME) {
             return Err(Error::Ddc("模拟输入未激活或目标无效".into()));
         }
         *current = input;
@@ -62,6 +63,12 @@ impl DisplayControl for Monitor {
 }
 
 pub(super) struct Power;
+
+impl baton_core::ports::AudioOutput for Power {
+    fn output_name(&self) -> Result<String> {
+        Ok("模拟输出".to_owned())
+    }
+}
 
 impl baton_core::ports::StatusSource for Power {
     fn sample(&self) -> Result<baton_core::state::DeviceStatus> {
@@ -118,12 +125,20 @@ pub(super) struct Side {
     pub test_address: Option<std::net::SocketAddr>,
 }
 
+#[cfg(test)]
+impl Side {
+    pub(super) fn is_local(&self) -> bool {
+        self.display.mine == LOCAL
+    }
+}
+
 pub fn config() -> Config {
     let mut config = Config::default();
     config.display.input_code = Some(LOCAL);
     config.display.inputs = vec![
         InputPreset::new("模拟 USB-C", LOCAL.0),
         InputPreset::new("模拟 DP", REMOTE.0),
+        InputPreset::new("HDMI 1", GAME.0),
     ];
     config.power.wake_chain.clear();
     config
@@ -306,6 +321,7 @@ pub(super) fn exercise(local: &Agent) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod phone;
 
     #[test]
     fn inactive_monitor_cannot_read_or_write() {

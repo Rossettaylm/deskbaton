@@ -64,6 +64,7 @@ unsafe extern "C" {
     pub fn deskbaton_brightness_get(display_index: u32, level: *mut f32) -> i32;
     pub fn deskbaton_brightness_set(display_index: u32, level: f32) -> i32;
     pub fn deskbaton_audio_get(level: *mut f32, muted: *mut i32) -> i32;
+    pub fn deskbaton_audio_output(name: *mut c_char, capacity: u32) -> i32;
     pub fn deskbaton_audio_set_level(level: f32) -> i32;
     pub fn deskbaton_audio_set_mute(muted: u32) -> i32;
     pub fn deskbaton_gamma_get(

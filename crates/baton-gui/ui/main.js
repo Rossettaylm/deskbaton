@@ -30,6 +30,10 @@
  *             status_age_secs: number | null, last_seen_secs: number | null }} PairedStatus
  * @typedef {{ me: string, fingerprint: string, paired: PairedStatus[],
  *             sessions: PairingSession[], candidates: Candidate[] }} Devices
+ * @typedef {{control:boolean,follow:boolean,output:boolean}} PhonePermissions
+ * @typedef {{id:number, fingerprint:string, name:string, code:string}} PhoneRequest
+ * @typedef {{pending:PhoneRequest|null, online:boolean, following:boolean, output:string|null, hdmi1_available:boolean, hdmi1_enabled:boolean,
+ *    grant:{name:string,fingerprint:string,target:{fingerprint:string}|null,permissions:PhonePermissions}|null}} PhoneView
  * @typedef {{ files: number, dirs: number, total_bytes: number, names: string[] }} OfferSummary
  * @typedef {{ id: number, peer: string, direction: "send" | "receive",
  *             phase: "preparing" | "waking" | "offered" | "pending" | "transferring" | "done" | "failed" | "rejected" | "canceled",
@@ -109,6 +113,8 @@ const state = {
   update: { kind: "idle", version: null, checking: false },
   /** @type {Devices | null} */
   devices: null,
+  /** @type {PhoneView|null} */
+  phone: null,
   /** @type {string | null} 读取设备失败的原因 */
   devicesError: null,
   /** @type {Set<string>} 正在发起配对的地址 */
@@ -333,6 +339,7 @@ function renderHandoff() {
     reconnecting: `正在重新连接 ${peer}…`,
     preparing: `正在等待 ${peer} 准备接棒…`,
     switching: `正在切换到 ${peer}…`,
+    selecting_hdmi1: "正在请求 HDMI 1…",
     confirming: `正在等待 ${peer} 确认接棒…`,
     receiving: `正在接收来自 ${peer} 的交棒…`,
     stopped: "交棒服务已停止，请重新启动 DeskBaton",
@@ -749,6 +756,7 @@ async function refreshPeerStatus() {
 }
 
 async function refreshDevices() {
+  refreshPhone();
   const request = ++deviceRequest;
   try {
     /** @type {Devices} */
@@ -1337,13 +1345,133 @@ function shareStatusSwitch({peer, share_status}) {
     h("span", {}, "共享本机状态", h("small", {}, "供电、电量和锁屏状态")), input);
 }
 
+let phoneRevision=0;
+async function refreshPhone(){
+  const request = ++phoneRevision;
+  const next = await invoke("phone_status").catch(() => null);
+  if (request !== phoneRevision) return;
+  state.phone = next;
+  renderDevices();
+  requestFit();
+}
+
+/** @type {{id:number,target:string,permissions:PhonePermissions}|null} */
+let phoneDraft = null;
+
+/** @param {PhoneRequest} request @param {PairedStatus[]} paired */
+function phoneRequest(request, paired) {
+  const targets = paired.filter(({peer})=>peer.platform==="macos" || peer.platform==="windows");
+  if (phoneDraft?.id !== request.id) {
+    phoneDraft = { id:request.id, target:targets.length===1 ? targets[0].peer.fingerprint : "",
+      permissions:{control:false,follow:false,output:false} };
+  }
+  const draft=phoneDraft;
+  const picker=/** @type {HTMLSelectElement} */(h("select", {"aria-label":"允许交棒的目标电脑"},
+    h("option", {value:""}, "只查看当前电脑"),
+    ...targets.map(({peer})=>h("option",{value:peer.fingerprint},peer.name))));
+  picker.value=draft.target;
+  /** @param {keyof PhonePermissions} key @param {string} text */
+  const option=(key,text)=>{
+    const input=/** @type {HTMLInputElement} */(h("input", {type:"checkbox", checked:draft.permissions[key],
+      disabled:key!=="output" && !picker.value}));
+    input.onchange=()=>{draft.permissions[key]=input.checked;};
+    return h("label",{},input,text);
+  };
+  picker.onchange=()=>{
+    draft.target=picker.value;
+    draft.permissions.control=false;
+    draft.permissions.follow=false;
+    renderDevices();
+  };
+  /** @param {boolean} accept */
+  const decide=async(accept)=>{
+    const approval={id:request.id, code:request.code, fingerprint:request.fingerprint,
+      target:picker.value || null,permissions:draft.permissions};
+    try {
+      await invoke("decide_phone",{approval,accept});
+      phoneDraft=null;
+    } catch(e) {
+      setNotice({tone:"err",text:String(e)},5000);
+    }
+    await refreshPhone();
+  };
+  return h("div",{class:"pair-request phone-request"},
+    h("div",{class:"pair-head"},h("span",{},"手机配对"),h("b",{},request.name)),
+    h("strong",{},request.code.slice(0,3)+" "+request.code.slice(3)),
+    h("p",{},"与手机核对上方数字。配对后允许查看当前电脑。"),
+    h("label",{},"指定电脑",picker),
+    option("control","允许交棒，含按需唤醒和 Windows 离线直切"),
+    option("follow","允许手机在前台跟随电脑切换音源"),
+    option("output","共享本机默认声音输出名称"),
+    h("div",{class:"pair-foot"},h("small",{},"不共享剪贴板和文件"),
+      h("button",{class:"btn",onclick:()=>decide(false)},"拒绝"),
+      h("button",{class:"btn primary",onclick:()=>decide(true)},"核对并授权")));
+}
+
+/** @param {PhoneView} phone @param {string} fingerprint */
+function gameSwitch(phone, fingerprint) {
+  const input = /** @type {HTMLInputElement} */ (h("input", {
+    type: "checkbox", role: "switch", checked: phone.hdmi1_enabled,
+    disabled: !phone.hdmi1_available, "aria-label": "允许手机切到 HDMI 1",
+  }));
+  input.onchange = async () => {
+    input.disabled = true;
+    try {
+      await invoke("set_phone_hdmi1", { fingerprint, enabled: input.checked });
+    } catch (e) {
+      setNotice({ tone: "err", text: String(e) }, 5000);
+    }
+    await refreshPhone();
+  };
+  const hint = phone.hdmi1_available ? "返回电脑可能要用显示器底部按键" : "请检查 HDMI 1 预设和显示器 KVM 模式";
+  return h("label", { class: "pref share-status" },
+    h("span", {}, "玩 Switch · 允许切到 HDMI 1", h("small", {}, hint)), input);
+}
+
+/** @param {HTMLElement} box @param {HTMLElement} list */
+function renderPhone(box,list){
+  const phone=state.phone, grant=phone?.grant;
+  const strip=$("phone-link");
+  strip.hidden=!grant;
+  if (phone?.pending) box.append(phoneRequest(phone.pending,state.devices?.paired??[]));
+  if(!phone || !grant){
+    if(phone && !phone.pending) list.append(h("div",{class:"phone-setup"},
+      h("b",{},"手机联动"), h("small",{},"在手机「设备与联动」中选择这台电脑配对。")));
+    return;
+  }
+  const target=state.devices?.paired.find(p=>p.peer.fingerprint===grant.target?.fingerprint)?.peer.name;
+  const status=phone.following?"联动就绪":!phone.online?"手机离线":grant.target&&!target?"目标已变更":"已连接";
+  strip.classList.toggle("ready",phone.following);
+  $("phone-label").textContent=grant.name+" · "+status;
+  $("phone-output").hidden=!phone.output;
+  $("phone-output").textContent=phone.output?"系统输出 · "+phone.output:"";
+  strip.onclick=()=>settings(true,true);
+  const removing=state.removing===grant.fingerprint;
+  const revoke=async()=>{
+    if(!removing){state.removing=grant.fingerprint;renderDevices();return;}
+    state.removing=null;
+    try{ await invoke("revoke_phone",{fingerprint:grant.fingerprint}); }
+    catch(e){setNotice({tone:"err",text:String(e)},5000);}
+    await refreshPhone();
+  };
+  const rights=["查看画面归属",grant.permissions.control&&target&&("交给 "+target),
+    grant.permissions.follow&&"音箱跟随",grant.permissions.output&&"输出名称"].filter(Boolean);
+  list.append(h("div",{class:"paired-device phone-device"},
+    h("div",{class:"device"+(phone.online?" online":"")},h("i",{class:"dot"}),
+      h("div",{class:"who"},h("b",{},grant.name),h("small",{},"手机 · "+status)),
+      h("button",{class:"btn ghost"+(removing?" danger":""),onclick:revoke},removing?"确认解除":"解除配对")),
+    h("div",{class:"peer-readings"},rights.join(" · ")),
+    grant.permissions.control && gameSwitch(phone, grant.fingerprint)));
+}
+
 function renderDevices() {
   const box = $("pairing");
   const list = $("device-list");
   box.replaceChildren();
   list.replaceChildren();
   const devices = state.devices;
-  $("devices-sub").textContent = devices ? `${devices.paired.length} 台已配对` : "局域网";
+  renderPhone(box,list);
+  $("devices-sub").textContent = devices ? `${devices.paired.length} 台电脑${state.phone?.grant ? " · 1 部手机" : ""}` : "局域网";
   $("wake-setup").hidden = !$("wake-setup").textContent || !devices || !!devices.paired.length;
   $("connect").hidden = !devices || !!devices.paired.length || !!devices.sessions.length;
   if (!devices) {
@@ -1871,6 +1999,7 @@ function scheduleDisplays() {
   }, 600);
 }
 
+tauri.event.listen("phone-changed",refreshPhone);
 tauri.event.listen("peer-status-changed", refreshPeerStatus);
 setInterval(() => {
   if (document.hasFocus() && state.devices?.paired.some(p => p.status_age_secs != null || p.last_seen_secs != null)) {

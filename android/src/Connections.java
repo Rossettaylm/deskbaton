@@ -1,0 +1,396 @@
+package org.deskbaton.irprobe;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.InputType;
+import android.widget.EditText;
+import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.json.JSONObject;
+
+final class Connections implements Link.Listener {
+    private final MainActivity app;
+    private final SharedPreferences prefs;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final boolean ir;
+    private final Map<String, Computer> paired = new LinkedHashMap<>();
+    private final Map<String, Computer> nearby = new LinkedHashMap<>();
+    private final Map<String, Link> links = new LinkedHashMap<>();
+    private final Map<String, String> errors = new LinkedHashMap<>();
+    private final Scenes scenes;
+    private Discovery discovery;
+    private Link pairing;
+    private AlertDialog dialog;
+    private boolean running, showingDevices;
+
+    Connections(MainActivity app, Scenes scenes, boolean ir) {
+        this.app = app;
+        this.scenes = scenes;
+        this.ir = ir;
+        prefs = app.getSharedPreferences("desktop", Context.MODE_PRIVATE);
+        for (String slot : new String[] {"macos", "windows"}) {
+            Computer pc = Computer.decode(prefs.getString(slot, ""));
+            if (pc != null && pc.platform.equals(slot))
+                remember(pc);
+        }
+    }
+
+    private void remember(Computer pc) {
+        paired.put(pc.id, pc);
+        scenes.bind(pc.id, pc.platform, pc.defaultKey());
+    }
+
+    boolean empty() {
+        return paired.isEmpty();
+    }
+    int size() {
+        return paired.size();
+    }
+    Link get(String id) {
+        return links.get(id);
+    }
+
+    void start() {
+        running = true;
+        if (!paired.isEmpty())
+            discover();
+        for (Computer pc : paired.values()) connect(pc);
+    }
+
+    void stop() {
+        running = false;
+        ui.removeCallbacksAndMessages(null);
+        dismiss();
+        if (discovery != null) {
+            discovery.close();
+            discovery = null;
+        }
+        nearby.clear();
+        if (pairing != null)
+            pairing.finish();
+        pairing = null;
+        for (Link link : links.values()) link.finish();
+        links.clear();
+        scenes.clear();
+    }
+
+    private void discover() {
+        if (discovery != null)
+            return;
+        discovery = new Discovery(app, pc -> {
+            if (!running)
+                return;
+            nearby.put(pc.id, pc);
+            Computer old = paired.get(pc.id);
+            if (old != null && !links.containsKey(pc.id))
+                connect(old);
+            if (showingDevices)
+                devices();
+        });
+        discovery.start();
+    }
+
+    private void connect(Computer pc) {
+        if (!running || links.containsKey(pc.id) || !paired.containsKey(pc.id))
+            return;
+        Computer found = nearby.get(pc.id);
+        if (found != null)
+            pc = new Computer(pc.id, pc.name, found.address, found.port, pc.platform);
+        Link link = new Link(pc, false, this);
+        links.put(pc.id, link);
+        link.start();
+    }
+
+    @Override
+    public void state(Link link, Scenes.Report report, JSONObject data, long sentAt) {
+        if (!running || links.get(report.id) != link)
+            return;
+        boolean fresh = scenes.get(report.id, SystemClock.elapsedRealtime()) == null;
+        scenes.received(report);
+        link.follow(ir && scenes.key(report.peer) != null && !report.id.equals(report.peer));
+        errors.remove(report.id);
+        if (fresh) {
+            Computer old = paired.get(report.id);
+            if (old != null
+                && (!link.endpoint.address.equals(old.address) || link.endpoint.port != old.port)) {
+                paired.put(report.id, link.endpoint);
+                prefs.edit().putString(old.platform, link.endpoint.encode()).apply();
+            }
+            if (showingDevices)
+                devices();
+        }
+        app.onState(link, report, data, sentAt);
+    }
+
+    @Override
+    public void closed(Link link, String message, boolean forgotten) {
+        if (!running)
+            return;
+        if (link == pairing) {
+            pairing = null;
+            dismiss();
+            say(message);
+            return;
+        }
+        String id = link.endpoint.id;
+        if (links.get(id) != link)
+            return;
+        links.remove(id);
+        scenes.disconnected(id);
+        if (forgotten) {
+            remove(link.endpoint);
+            say(message);
+        } else {
+            errors.put(id, message);
+            app.onDisconnected(id);
+            if (!message.contains("解除配对") && !message.contains("版本不一致")) {
+                ui.postDelayed(() -> {
+                    Computer c = paired.get(id);
+                    if (c != null)
+                        connect(c);
+                }, 3200);
+            }
+        }
+        if (showingDevices)
+            devices();
+    }
+
+    private void dismiss() {
+        showingDevices = false;
+        if (dialog != null)
+            dialog.dismiss();
+        dialog = null;
+    }
+    private AlertDialog.Builder builder() {
+        return new AlertDialog.Builder(app,
+            app.dark() ? android.R.style.Theme_Material_Dialog_Alert
+                       : android.R.style.Theme_Material_Light_Dialog_Alert);
+    }
+    private void say(String text) {
+        Toast.makeText(app, text, Toast.LENGTH_SHORT).show();
+    }
+
+    void devices() {
+        if (!running || pairing != null)
+            return;
+        dismiss();
+        discover();
+        ArrayList<String> names = new ArrayList<>();
+        ArrayList<Runnable> actions = new ArrayList<>();
+        long now = SystemClock.elapsedRealtime();
+        for (Computer pc : paired.values()) {
+            Scenes.Report s = scenes.get(pc.id, now);
+            String status = s == null ? errors.getOrDefault(pc.id, "正在连接")
+                : s.holding           ? "当前电脑"
+                : s.busy              ? "切换中"
+                                      : "在线";
+            names.add(pc.name + " · " + status);
+            actions.add(() -> detail(pc));
+        }
+        for (Computer candidate : nearby.values()) {
+            if (paired.containsKey(candidate.id))
+                continue;
+            names.add("配对  " + candidate.name + "  ·  " + candidate.address);
+            actions.add(() -> pair(candidate));
+        }
+        names.add("按局域网地址添加电脑");
+        actions.add(this::manual);
+        names.add("刷新画面归属");
+        actions.add(app::refresh);
+        names.add("联动说明与音源绑定");
+        actions.add(this::about);
+        dialog = builder()
+                     .setTitle("设备与联动")
+                     .setItems(names.toArray(new String[0]),
+                         (d, i) -> {
+                             showingDevices = false;
+                             actions.get(i).run();
+                         })
+                     .setNegativeButton("完成", (d, i) -> showingDevices = false)
+                     .setOnCancelListener(d -> showingDevices = false)
+                     .show();
+        showingDevices = true;
+    }
+
+    private void about() {
+        dismiss();
+        dialog =
+            builder()
+                .setTitle("音箱跟随电脑")
+                .setMessage("在两台电脑上分别核对配对码，授权交棒和前台跟随。回到首页后，将手机顶部对准主音箱"
+                            + "。\n\nWindows · LINE 1\nMac · 蓝牙\n玩 Switch · 先唤醒主机。在电脑端单独授权 "
+                            + "HDMI 1 后，写入成功才发 LINE 2。返回时在显示器选择 USB-C 或 "
+                            + "DP，再刷新画面归属。\n\n电脑切换成功写入后，手机只发一次选源指令。红外无法确认"
+                            + "音箱是否收到。锁屏或断线后不补发，可以手动同步。")
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    private void detail(Computer pc) {
+        dismiss();
+        Scenes.Report s = scenes.get(pc.id, SystemClock.elapsedRealtime());
+        String output = s == null || s.output.isEmpty() ? "" : "\n系统输出 · " + s.output;
+        String status = s == null
+            ? errors.getOrDefault(pc.id, "等待连接")
+            : ((s.control ? "已授权交棒" : "未授权交棒") + " · " + (s.following ? "前台跟随中" : "未跟随")
+                  + " · " + (s.game ? "已授权 HDMI 1" : "未授权 HDMI 1"));
+        dialog = builder()
+                     .setTitle(pc.name)
+                     .setMessage(status + "\n" + pc.address + " · " + pc.label() + " 对应 "
+                         + pc.defaultKey().label + output + "\n\n电脑指纹\n" + pc.id)
+                     .setNegativeButton("返回", (d, i) -> devices())
+                     .setNeutralButton("解除配对", (d, i) -> unpair(pc))
+                     .setPositiveButton("重新连接",
+                         (d, i) -> {
+                             Link link = links.remove(pc.id);
+                             if (link != null)
+                                 link.finish();
+                             scenes.disconnected(pc.id);
+                             app.onDisconnected(pc.id);
+                             connect(pc);
+                         })
+                     .show();
+    }
+
+    private void unpair(Computer pc) {
+        dismiss();
+        boolean connected = scenes.get(pc.id, SystemClock.elapsedRealtime()) != null;
+        String warning = connected ? "同时撤销电脑对本机的授权。"
+                                   : "仅删除手机上的配对记录。电脑离线，请在电脑的设备管理中解除原有授权。";
+        dialog = builder()
+                     .setTitle("解除与 " + pc.name + " 的配对？")
+                     .setMessage(warning)
+                     .setPositiveButton("解除配对",
+                         (d, i) -> {
+                             if (!connected) {
+                                 remove(pc);
+                                 return;
+                             }
+                             Link link = links.get(pc.id);
+                             if (link == null || link.request("forget", null, 0) == 0)
+                                 say("连接已变化，请重试");
+                         })
+                     .setNegativeButton("取消", null)
+                     .show();
+    }
+
+    private void remove(Computer pc) {
+        paired.remove(pc.id);
+        Link old = links.remove(pc.id);
+        if (old != null)
+            old.finish();
+        scenes.unbind(pc.id);
+        for (Link other : links.values()) other.follow(false);
+        errors.remove(pc.id);
+        prefs.edit().remove(pc.platform).remove("seen." + pc.id).apply();
+        app.onDisconnected(pc.id);
+    }
+
+    private void manual() {
+        dismiss();
+        EditText ip = new EditText(app);
+        ip.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        ip.setSingleLine(true);
+        ip.setHint("局域网 IPv4 或 IPv4:端口");
+        dialog = builder()
+                     .setTitle("添加电脑")
+                     .setView(ip)
+                     .setNegativeButton("取消", null)
+                     .setPositiveButton("连接",
+                         (d, i) -> {
+                             String[] split = ip.getText().toString().trim().split(":", -1);
+                             int port = 47800;
+                             try {
+                                 if (split.length == 2)
+                                     port = Integer.parseInt(split[1]);
+                             } catch (NumberFormatException ex) {
+                                 port = -1;
+                             }
+                             if (split.length > 2 || !Wire.local(split[0]) || port < 1 || port > 65535) {
+                                 say("请检查局域网 IPv4 和端口");
+                                 return;
+                             }
+                             pair(new Computer("", split[0], split[0], port, ""));
+                         })
+                     .show();
+    }
+
+    private void pair(Computer pc) {
+        dismiss();
+        if (paired.size() >= 2) {
+            say("已绑定两台电脑，请先解除要替换的电脑");
+            return;
+        }
+        pairing = new Link(pc, true, this);
+        dialog = builder()
+                     .setTitle("连接 " + pc.name)
+                     .setMessage("正在核对电脑身份…")
+                     .setCancelable(false)
+                     .setNegativeButton("取消", (d, i) -> cancelPair())
+                     .show();
+        pairing.start();
+    }
+
+    private void cancelPair() {
+        if (pairing != null)
+            pairing.finish();
+        pairing = null;
+        dismiss();
+    }
+
+    @Override
+    public void compare(Link link, String name, String code, String fingerprint, String platform) {
+        if (!running || pairing != link)
+            return;
+        if (scenes.id(platform) != null || paired.containsKey(fingerprint)) {
+            cancelPair();
+            say("已绑定同平台电脑，需先解除旧设备");
+            return;
+        }
+        dismiss();
+        dialog =
+            builder()
+                .setTitle("核对配对码 · " + name)
+                .setMessage(code.substring(0, 3) + " " + code.substring(3)
+                    + "\n\n请核对电脑面板上的六位数字。两边一致后，分别在电脑和本机确认。\n\n电脑指纹 · "
+                    + fingerprint.substring(0, 12))
+                .setCancelable(false)
+                .setNegativeButton("取消", (d, i) -> cancelPair())
+                .setPositiveButton("一致，配对",
+                    (d, i) -> {
+                        link.confirm(true);
+                        dialog = builder()
+                                     .setTitle("等待 " + name + " 确认")
+                                     .setMessage("配对码  " + code)
+                                     .setCancelable(false)
+                                     .setNegativeButton("取消", (a, b) -> cancelPair())
+                                     .show();
+                    })
+                .show();
+    }
+
+    @Override
+    public boolean approved(Link link, Computer pc) {
+        if (!running || pairing != link)
+            return false;
+        pairing = null;
+        dismiss();
+        String previous = scenes.id(pc.platform);
+        if (previous != null && !previous.equals(pc.id)) {
+            say("已绑定同平台电脑，需先解除旧设备");
+            return false;
+        }
+        remember(pc);
+        prefs.edit().putString(pc.platform, pc.encode()).apply();
+        connect(pc);
+        say("已与 " + pc.name + " 配对");
+        app.render();
+        return true;
+    }
+}

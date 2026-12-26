@@ -67,6 +67,30 @@ fn default_port() -> u16 {
 }
 
 impl Config {
+    /// 外部输入只允许本机明确命名的唯一 HDMI 1 预设。软件键鼠路由无法把控制交给游戏机。
+    pub fn hdmi1_preset(&self) -> Option<InputCode> {
+        if self.input != InputRouting::MonitorKvm || self.display.mode != DisplayMode::Ddc {
+            return None;
+        }
+        let mut matches = self.display.inputs.iter().filter(|p| {
+            matches!(
+                p.label.trim().to_ascii_lowercase().as_str(),
+                "hdmi1" | "hdmi-1" | "hdmi 1"
+            )
+        });
+        let code = matches.next()?.code;
+        (code.0 != 0
+            && matches.next().is_none()
+            && self
+                .display
+                .inputs
+                .iter()
+                .filter(|p| p.code == code)
+                .count()
+                == 1)
+            .then_some(code)
+    }
+
     pub fn from_toml_str(s: &str) -> Result<Self> {
         toml::from_str(s).map_err(|e| Error::Config(e.to_string()))
     }

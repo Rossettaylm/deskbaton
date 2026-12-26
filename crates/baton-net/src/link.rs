@@ -1,5 +1,6 @@
 //! TCP + TLS 链路：每对 agent 一条连接，控制帧优先；握手、配对、心跳与离线判定都在这里维护。
 
+pub(crate) mod controller;
 mod dial;
 mod file_conn;
 mod handshake;
@@ -58,6 +59,7 @@ pub struct PeerAddr {
 pub trait LinkObserver: Send + Sync {
     /// 设备、配对会话、连接状态，或本机、对端的持棒状态变了，调用 [`TcpPeerLink::snapshot`] 取最新状态。
     fn changed(&self);
+    fn phone_changed(&self) {}
     fn status_changed(&self) {}
     /// 一次性提示，如「已与 X 配对」。
     fn notice(&self, message: &str);
@@ -195,6 +197,7 @@ impl TcpPeerLink {
             .map(Arc::new);
         let interval = config.heartbeat_interval;
         let shared = Arc::new(Shared {
+            phone: OnceLock::new(),
             me: Mutex::new(config.me.clone()),
             listen_port: local_addr.port(),
             token,
@@ -455,6 +458,7 @@ impl TcpPeerLink {
             self.shared.emit(Event::PeerRemoved(peer.device_id()));
         }
         self.shared.changed();
+        self.forget_phone_target(fingerprint)?;
         Ok(())
     }
 }
@@ -514,6 +518,7 @@ impl PeerLink for TcpPeerLink {
 }
 
 struct Shared {
+    phone: OnceLock<controller::Hub>,
     me: Mutex<PeerInfo>,
     listen_port: u16,
     token: Option<Vec<u8>>,
@@ -659,6 +664,12 @@ impl Shared {
             observer.notice(message);
         }
     }
+
+    fn phone_changed(&self) {
+        if let Some(observer) = &self.observer {
+            observer.phone_changed();
+        }
+    }
 }
 
 /// 尚未配对、可以发起配对的设备：mDNS 发现到的优先，配置里同名的不再重复列出。
@@ -759,6 +770,13 @@ async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
                 let first = timeout(HANDSHAKE_TIMEOUT, peek_frame(&mut tls, &mut buf))
                     .await
                     .map_err(|_| Error::Net("握手超时".into()))??;
+                if first.channel == ChannelId::CONTROLLER {
+                    return controller::serve_phone(&shared, &mut tls, buf, peer_fp, addr.ip())
+                        .await;
+                }
+                if shared.phone.get().is_some_and(|hub| hub.reserved(&peer_fp)) {
+                    return Err(Error::Net("手机身份不能用于电脑连接".into()));
+                }
                 if let Ok(hello @ (Message::FileHello { .. } | Message::FilePullHello { .. })) =
                     first.to_message()
                 {

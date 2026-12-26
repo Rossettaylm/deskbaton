@@ -9,6 +9,96 @@ use crate::ports::Waker;
 const MAC: InputCode = InputCode(0x1B);
 const WIN: InputCode = InputCode(0x0F);
 
+#[test]
+fn hdmi1_only_uses_a_unique_local_preset_and_never_wakes_a_peer() {
+    use crate::config::InputPreset;
+    let monitor = Monitor::new(MAC, false);
+    let mut m = machine("mac", MAC, &monitor, Setup::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    m.c.config.display.inputs = vec![InputPreset::new("HDMI-1", 0x33)];
+    let ctrl = m.c.handoff_control(tx);
+    assert_eq!(ctrl.hdmi1_preset(), Some(InputCode(0x33)));
+    assert!(ctrl.request_hdmi1(40).unwrap().is_none());
+    let progress = ctrl.request_hdmi1(0).unwrap().unwrap();
+    assert!(ctrl.request_hdmi1(progress.revision).unwrap().is_none());
+    assert!(
+        ctrl.request_if_idle(DeviceId("win".into()), progress.revision)
+            .unwrap()
+            .is_none()
+    );
+    m.c.handle(rx.try_recv().unwrap(), Instant::now());
+    assert_eq!(ctrl.snapshot().phase, Phase::Hdmi1Requested);
+    assert_eq!(m.c.state(), AgentState::Idle);
+    assert_eq!(monitor.current(), InputCode(0x33));
+    assert_eq!(monitor.writes.load(Ordering::SeqCst), 1);
+    assert!(m.probe.calls.lock().unwrap().is_empty());
+    assert!(m.probe.sent.lock().unwrap().is_empty());
+    assert!(m.probe.awake_requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn hdmi1_stops_if_inactive_ambiguous_expired_shared_or_write_fails() {
+    use crate::config::InputPreset;
+    for reason in [
+        "inactive",
+        "duplicate",
+        "expired",
+        "peer",
+        "failed",
+        "same",
+        "no_preset",
+        "unrouted",
+    ] {
+        let mut monitor = Monitor::new(MAC, true);
+        Arc::get_mut(&mut monitor).unwrap().fail_write = reason == "failed";
+        let mut m = machine("mac", MAC, &monitor, Setup::default());
+        let peer = machine("win", WIN, &monitor, Setup::default());
+        let now = Instant::now();
+        let target = match reason {
+            "peer" => WIN.0,
+            "same" => MAC.0,
+            _ => 0x33,
+        };
+        m.c.config.display.inputs = vec![InputPreset::new("HDMI 1", target)];
+        match reason {
+            "duplicate" => {
+                m.c.config
+                    .display
+                    .inputs
+                    .push(InputPreset::new("hdmi1", 0x22))
+            }
+            "no_preset" => m.c.config.display.inputs.clear(),
+            "unrouted" => m.c.config.display.mode = DisplayMode::None,
+            "peer" => online(&mut m, &peer, now),
+            _ => {}
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctrl = m.c.handoff_control(tx);
+        if ctrl
+            .request_hdmi1(ctrl.snapshot().revision)
+            .unwrap()
+            .is_some()
+        {
+            if reason == "inactive" {
+                *monitor.current.lock().unwrap() = WIN;
+            }
+            let when = if reason == "expired" {
+                now + Duration::from_secs(15)
+            } else {
+                now
+            };
+            m.c.handle(rx.try_recv().unwrap(), when);
+            assert_eq!(ctrl.snapshot().phase, Phase::Failed, "{reason}");
+        }
+        assert_eq!(
+            monitor.writes.load(Ordering::SeqCst),
+            usize::from(reason == "failed"),
+            "{reason}"
+        );
+        assert_ne!(ctrl.snapshot().phase, Phase::Hdmi1Requested);
+    }
+}
+
 /// 两台机器共用的显示器。`accept_inactive = false` 时只响应当前活跃输入口发来的命令（最坏情况）。
 struct Monitor {
     current: Mutex<InputCode>,
@@ -297,6 +387,55 @@ fn pair(monitor: &Arc<Monitor>, mac: Setup, win: Setup) -> (Machine, Machine, In
     online(&mut a, &b, now);
     online(&mut b, &a, now);
     (a, b, now)
+}
+
+#[test]
+fn phone_cannot_claim_a_queued_desktop_request_or_use_an_old_snapshot() {
+    let display = Monitor::new(MAC, false);
+    let (mut mac, win, now) = pair(&display, Setup::default(), Setup::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let control = mac.c.handoff_control(tx);
+    let revision = control.snapshot().revision;
+    let queued = control.request(None).unwrap();
+    assert!(
+        control
+            .request_if_idle(win.id.clone(), queued.revision)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(rx.try_recv().unwrap(), Event::Hotkey);
+    mac.c.handle(Event::Hotkey, now);
+    mac.c.handle(Event::PeerOffline(win.id.clone()), now);
+    assert!(!control.snapshot().busy);
+    assert!(
+        control
+            .request_if_idle(win.id.clone(), revision)
+            .unwrap()
+            .is_none()
+    );
+    assert!(rx.try_recv().is_err());
+    let accepted = control
+        .request_if_idle(win.id.clone(), control.snapshot().revision)
+        .unwrap()
+        .unwrap();
+    assert!(accepted.request > queued.request);
+    assert_eq!(rx.try_recv().unwrap(), Event::HandoffTo(win.id));
+    assert_eq!(display.writes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn explicit_position_check_reads_after_manual_switch_and_never_writes() {
+    let display = Monitor::new(MAC, false);
+    let (mut mac, _, now) = pair(&display, Setup::default(), Setup::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let control = mac.c.handoff_control(tx);
+    *display.current.lock().unwrap() = WIN;
+    let ticket = control.check_position().unwrap();
+    assert!(!control.checked(ticket));
+    mac.c.handle(rx.try_recv().unwrap(), now);
+    assert!(control.checked(ticket));
+    assert_eq!(mac.c.state(), AgentState::Idle);
+    assert_eq!(display.writes.load(Ordering::SeqCst), 0);
 }
 
 /// 把 `from` 发给 `to` 的消息全部投递过去，返回投递的消息。

@@ -48,6 +48,7 @@ int32_t deskbaton_brightness_set(uint32_t display_index, float level);
 
 /* 默认输出设备。level 为 0–1，读取 muted 时 -1 表示不支持静音。 */
 int32_t deskbaton_audio_get(float *level, int32_t *muted);
+int32_t deskbaton_audio_output(char *name, uint32_t capacity);
 int32_t deskbaton_audio_set_level(float level);
 int32_t deskbaton_audio_set_mute(uint32_t muted);
 

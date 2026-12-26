@@ -264,6 +264,19 @@ struct PanelObserver {
 }
 
 impl LinkObserver for PanelObserver {
+    fn phone_changed(&self) {
+        let _ = self.app.emit_to(PANEL, "phone-changed", ());
+        let Some(slot) = self.app.try_state::<AgentSlot>() else {
+            return;
+        };
+        if let Some(request) = slot.link.as_ref().and_then(|link| link.phone().pending)
+            && self.shown_session.fetch_max(request.id, Ordering::SeqCst) < request.id
+        {
+            let app = self.app.clone();
+            let _ = self.app.run_on_main_thread(move || show_panel(&app));
+        }
+    }
+
     fn status_changed(&self) {
         let _ = self.app.emit_to(PANEL, "peer-status-changed", ());
     }

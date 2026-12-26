@@ -87,6 +87,40 @@ pub fn list_devices(slot: State<'_, AgentSlot>) -> Result<LinkSnapshot, String> 
 }
 
 #[tauri::command]
+pub fn phone_status(slot: State<'_, AgentSlot>) -> Result<baton_net::PhoneView, String> {
+    Ok(link(&slot)?.phone())
+}
+
+#[tauri::command]
+pub fn decide_phone(
+    slot: State<'_, AgentSlot>,
+    approval: baton_net::Approval,
+    accept: bool,
+) -> Result<(), String> {
+    link(&slot)?
+        .decide_phone(approval, accept)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_phone_hdmi1(
+    slot: State<'_, AgentSlot>,
+    fingerprint: String,
+    enabled: bool,
+) -> Result<(), String> {
+    link(&slot)?
+        .set_phone_hdmi1(&fingerprint, enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn revoke_phone(slot: State<'_, AgentSlot>, fingerprint: String) -> Result<(), String> {
+    link(&slot)?
+        .revoke_phone(&fingerprint)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn confirm_pairing(
     slot: State<'_, AgentSlot>,
     session: u64,

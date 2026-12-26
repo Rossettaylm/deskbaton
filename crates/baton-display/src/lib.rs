@@ -21,6 +21,19 @@ pub use screen::{ScreenMode, screen_mode};
 use baton_core::ids::DisplayId;
 use baton_core::ports::DisplayControl;
 
+pub struct SystemOutput;
+
+impl baton_core::ports::AudioOutput for SystemOutput {
+    fn output_name(&self) -> baton_core::Result<String> {
+        #[cfg(target_os = "macos")]
+        return macos::output_name();
+        #[cfg(target_os = "windows")]
+        return windows::output_name();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        Err(baton_core::Error::Unsupported("系统默认声音输出"))
+    }
+}
+
 pub fn platform_display() -> Box<dyn DisplayControl> {
     #[cfg(target_os = "macos")]
     return Box::new(macos::MacDdc);

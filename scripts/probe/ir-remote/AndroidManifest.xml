@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.deskbaton.irprobe" android:versionCode="2" android:versionName="0.2">
+ <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+ <uses-permission android:name="android.permission.TRANSMIT_IR"/>
+ <uses-feature android:name="android.hardware.consumerir" android:required="false"/>
+ <application android:label="交棒 · 音箱遥控" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:icon="@drawable/icon">
+  <activity android:name=".MainActivity" android:exported="true">
+   <intent-filter>
+    <action android:name="android.intent.action.MAIN"/>
+    <category android:name="android.intent.category.LAUNCHER"/>
+   </intent-filter>
+  </activity>
+ </application>
+</manifest>

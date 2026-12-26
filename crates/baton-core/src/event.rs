@@ -22,6 +22,13 @@ pub enum Event {
     Hotkey,
     /// 用户在面板上点了某台电脑：与热键走同一流程，目标由用户指定。
     HandoffTo(DeviceId),
+    /// 显式复核画面，不改变输入源或键鼠。
+    CheckPosition(u64),
+    /// 选择授权的外部预设。网络请求不能提供接口编码。
+    SelectHdmi1 {
+        request: u64,
+        expires: std::time::Instant,
+    },
     /// 本机输入源编码学到了，或被重新识别清空。
     LocalInputCode(Option<InputCode>),
     /// 本机名称在面板里改了；不是线上消息。

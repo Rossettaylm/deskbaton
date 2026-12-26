@@ -16,6 +16,7 @@ mod link;
 pub use auth::Fingerprint;
 pub use discovery::Discovered;
 pub use identity::TlsIdentity;
+pub use link::controller::{Approval, ControllerEvents, Permissions, PhoneView};
 pub use link::{
     Candidate, LinkConfig, LinkObserver, LinkSnapshot, PairedStatus, PairingSession, PeerAddr,
     TcpPeerLink,

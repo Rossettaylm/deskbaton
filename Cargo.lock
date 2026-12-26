@@ -348,9 +348,12 @@ dependencies = [
  "getrandom 0.4.3",
  "global-hotkey",
  "log",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tokio-rustls",
  "windows 0.62.2",
 ]
 

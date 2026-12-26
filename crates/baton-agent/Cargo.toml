@@ -40,3 +40,8 @@ windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+rustls.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true

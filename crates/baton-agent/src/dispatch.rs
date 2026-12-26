@@ -12,6 +12,31 @@ use serde_json::{Value, json};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// 在本机查看手机联动状态、待核对的配对请求和核对码
+    Phone,
+    /// 核对授权的指定手机与目标电脑，从标准输入读入六位核对码
+    ApprovePhone {
+        #[arg(long)]
+        id: u64,
+        #[arg(long)]
+        fingerprint: String,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        control: bool,
+        #[arg(long)]
+        follow: bool,
+        #[arg(long)]
+        output: bool,
+    },
+    /// 立即解除本机与这部手机的配对
+    RevokePhone { fingerprint: String },
+    /// 授权或停用手机「玩 Switch」选择本机 HDMI 1 预设，回程可能需要显示器按键
+    PhoneHdmi1 {
+        fingerprint: String,
+        #[arg(value_parser = ["on", "off"])]
+        mode: String,
+    },
     /// 列出已配对的电脑
     Devices {
         #[arg(long)]
@@ -39,6 +64,10 @@ pub enum Command {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Phone {},
+    ApprovePhone { approval: baton_net::Approval },
+    RevokePhone { fingerprint: String },
+    PhoneHdmi1 { fingerprint: String, enabled: bool },
     Devices,
     ShareStatus { fingerprint: String, enabled: bool },
     Send { device: Target, paths: Vec<PathBuf> },
@@ -70,6 +99,22 @@ pub fn start(agent: &Agent, lab: bool) -> Result<control::Server> {
                 .collect::<Vec<_>>()
         };
         match request {
+            Request::Phone {} => Ok(json!(link.phone())),
+            Request::ApprovePhone { approval } => {
+                link.decide_phone(approval, true)?;
+                Ok(json!(true))
+            }
+            Request::RevokePhone { fingerprint } => {
+                link.revoke_phone(&fingerprint)?;
+                Ok(json!(true))
+            }
+            Request::PhoneHdmi1 {
+                fingerprint,
+                enabled,
+            } => {
+                link.set_phone_hdmi1(&fingerprint, enabled)?;
+                Ok(json!(link.phone().hdmi1_enabled))
+            }
             Request::Devices => {
                 let devices: Vec<_> = link.snapshot().paired.into_iter().map(|p| {
                     json!({
@@ -151,6 +196,67 @@ impl Command {
             }
             control::call(&dir, req, 60)
         };
+        match self {
+            Self::Phone => {
+                println!("{}", call(Request::Phone {})?);
+                return Ok(());
+            }
+            Self::ApprovePhone {
+                id,
+                fingerprint,
+                target,
+                control,
+                follow,
+                output,
+            } => {
+                if io::stdin().is_terminal() {
+                    eprintln!("请核对手机和电脑名称、权限与指纹，输入手机显示的六位核对码");
+                }
+                let mut code = String::new();
+                io::stdin()
+                    .read_line(&mut code)
+                    .map_err(|e| Error::Config(e.to_string()))?;
+                let approval = baton_net::Approval {
+                    id,
+                    fingerprint,
+                    target,
+                    code: code.trim().to_owned(),
+                    permissions: baton_net::Permissions {
+                        control,
+                        follow,
+                        output,
+                    },
+                };
+                call(Request::ApprovePhone { approval })?;
+                println!("本机已同意，请在手机确认配对结果");
+                return Ok(());
+            }
+            Self::RevokePhone { fingerprint } => {
+                call(Request::RevokePhone { fingerprint })?;
+                println!("已解除手机配对");
+                return Ok(());
+            }
+            Self::PhoneHdmi1 { fingerprint, mode } => {
+                let enabled = mode == "on";
+                let result = call(Request::PhoneHdmi1 {
+                    fingerprint,
+                    enabled,
+                })?;
+                if result.as_bool() != Some(enabled) {
+                    return Err(Error::Config("HDMI 1 授权状态已变化，请重新核对".into()));
+                }
+                println!(
+                    "{}",
+                    if enabled {
+                        "已允许手机选择 HDMI 1"
+                    } else {
+                        "已关闭手机 HDMI 1 权限"
+                    }
+                );
+                return Ok(());
+            }
+            _ => {}
+        }
         if let Self::ShareStatus { to, mode } = self {
             call(Request::ShareStatus {
                 fingerprint: to,
@@ -230,6 +336,26 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_phone_approval_requires_the_reviewed_identity_and_code() {
+        assert!(
+            serde_json::from_str::<Request>(
+                r#"{"op":"phone_hdmi1","fingerprint":"x","enabled":true}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_str::<Request>(
+                r#"{"op":"phone_hdmi1","fingerprint":"x","enabled":true,"code":17}"#
+            )
+            .is_err()
+        );
+        let mut req = json!({"op":"approve_phone","approval":{"id":3,"fingerprint":"a".repeat(64),"target":"b".repeat(64),"code":"001234","permissions":{"control":true,"follow":true,"output":false}}});
+        assert!(serde_json::from_value::<Request>(req.clone()).is_ok());
+        req["approval"].as_object_mut().unwrap().remove("code");
+        assert!(serde_json::from_value::<Request>(req).is_err());
+        assert!(serde_json::from_str::<Request>(r#"{"op":"phone","target":"arbitrary"}"#).is_err());
+    }
     #[test]
     fn no_implicit_online_preference_or_debug_commands() {
         let targets = [
