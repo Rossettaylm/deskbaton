@@ -1,5 +1,6 @@
 package org.deskbaton.irprobe;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
@@ -12,6 +13,24 @@ import android.view.View;
 final class StereoView extends View {
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final boolean compact;
+    private final ValueAnimator wave = ValueAnimator.ofFloat(0f, 1f);
+    private float phase;
+
+    void pulse() {
+        wave.cancel();
+        wave.start();
+    }
+
+    void stopPulse() {
+        wave.cancel();
+        phase = 0;
+        invalidate();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        stopPulse();
+        super.onDetachedFromWindow();
+    }
 
     StereoView(Context context) {
         this(context, false);
@@ -20,6 +39,12 @@ final class StereoView extends View {
     StereoView(Context context, boolean compact) {
         super(context);
         this.compact = compact;
+        wave.setDuration(560);
+        wave.setInterpolator(new android.view.animation.LinearInterpolator());
+        wave.addUpdateListener(anim -> {
+            phase = anim.getAnimatedFraction();
+            invalidate();
+        });
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -111,6 +136,10 @@ final class StereoView extends View {
             int[] levels = {4, 10, 15, 8, 19, 26, 13, 7, 17, 22, 10, 15, 8, 5};
             for (int i=0; i<levels.length; i++) {
                 float x = 6*i - 39, h = levels[i] * .5f;
+                float distance = (phase * (levels.length + 10) - 5 - i) / 5;
+                if (Math.abs(distance) < 1)
+                    h += (1 - distance * distance) * (3 + 6 * Math.cos(distance * 5));
+                h = Math.max(2, h);
                 c.drawRoundRect(x-1.55f, -10-h, x+1.55f, -10+h, 1.55f, 1.55f, fill(0xfff88440));
             }
             return;

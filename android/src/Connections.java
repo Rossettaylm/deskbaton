@@ -8,14 +8,15 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.Toast;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.json.JSONObject;
 
 final class Connections implements Link.Listener {
     private final MainActivity app;
+    private final Panel panel;
     private final SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final boolean ir;
@@ -27,9 +28,11 @@ final class Connections implements Link.Listener {
     private Discovery discovery;
     private Link pairing;
     private AlertDialog dialog;
-    private boolean running, showingDevices;
+    private boolean running;
+    private Panel.DeviceMenu menu;
 
-    Connections(MainActivity app, Scenes scenes, boolean ir) {
+    Connections(MainActivity app, Scenes scenes, boolean ir, Panel panel) {
+        this.panel = panel;
         this.app = app;
         this.scenes = scenes;
         this.ir = ir;
@@ -46,9 +49,6 @@ final class Connections implements Link.Listener {
         scenes.bind(pc.id, pc.platform, pc.defaultKey());
     }
 
-    boolean empty() {
-        return paired.isEmpty();
-    }
     int size() {
         return paired.size();
     }
@@ -108,7 +108,7 @@ final class Connections implements Link.Listener {
             Computer old = paired.get(pc.id);
             if (old != null && !links.containsKey(pc.id))
                 connect(old);
-            if (showingDevices)
+            if (menu != null)
                 devices();
         });
         discovery.start();
@@ -154,7 +154,7 @@ final class Connections implements Link.Listener {
                 paired.put(report.id, link.endpoint);
                 prefs.edit().putString(old.platform, link.endpoint.encode()).apply();
             }
-            if (showingDevices)
+            if (menu != null)
                 devices();
         }
         app.onState(link, report, data, sentAt);
@@ -189,12 +189,12 @@ final class Connections implements Link.Listener {
                 }, 3200);
             }
         }
-        if (showingDevices)
+        if (menu != null)
             devices();
     }
 
     private void dismiss() {
-        showingDevices = false;
+        menu = null;
         if (dialog != null)
             dialog.dismiss();
         dialog = null;
@@ -211,10 +211,21 @@ final class Connections implements Link.Listener {
     void devices() {
         if (!running || pairing != null)
             return;
-        dismiss();
-        discover();
-        ArrayList<String> names = new ArrayList<>();
-        ArrayList<Runnable> actions = new ArrayList<>();
+        if (menu == null) {
+            dismiss();
+            discover();
+            menu = panel.new DeviceMenu(this::dismiss);
+            dialog = builder().setView(menu).setOnCancelListener(d -> menu = null).create();
+            android.view.Window window = dialog.getWindow();
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+            window.setGravity(android.view.Gravity.BOTTOM);
+            dialog.show();
+            window.setLayout(Math.min(app.getResources().getDisplayMetrics().widthPixels,
+                                 Math.round(480 * app.getResources().getDisplayMetrics().density)),
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        menu.clear();
+        LinearLayout known = paired.isEmpty() ? null : menu.group("已配对");
         long now = SystemClock.elapsedRealtime();
         for (Computer pc : paired.values()) {
             Scenes.Report s = scenes.get(pc.id, now);
@@ -222,32 +233,25 @@ final class Connections implements Link.Listener {
                 : s.holding           ? "当前电脑"
                 : s.busy              ? "切换中"
                                       : "在线";
-            names.add(pc.name + " · " + status);
-            actions.add(() -> detail(pc));
+            menu.item(known, "macos".equals(pc.platform) ? R.drawable.mac : R.drawable.win,
+                pc.name, status, () -> detail(pc));
         }
+        LinearLayout found = null;
         for (Computer candidate : nearby.values()) {
             if (paired.containsKey(candidate.id))
                 continue;
-            names.add("配对  " + candidate.name + "  ·  " + candidate.address);
-            actions.add(() -> pair(candidate));
+            if (found == null)
+                found = menu.group("附近的电脑");
+            menu.item(found, R.drawable.plus, candidate.name, "配对 · " + candidate.address,
+                () -> pair(candidate));
         }
-        names.add("按局域网地址添加电脑");
-        actions.add(this::manual);
-        names.add("刷新画面归属");
-        actions.add(app::refresh);
-        names.add("接线与独立控制");
-        actions.add(this::about);
-        dialog = builder()
-                     .setTitle("设备与联动")
-                     .setItems(names.toArray(new String[0]),
-                         (d, i) -> {
-                             showingDevices = false;
-                             actions.get(i).run();
-                         })
-                     .setNegativeButton("完成", (d, i) -> showingDevices = false)
-                     .setOnCancelListener(d -> showingDevices = false)
-                     .show();
-        showingDevices = true;
+        LinearLayout tools = menu.group("工具");
+        menu.item(tools, R.drawable.plus, "按地址添加电脑", "", this::manual);
+        menu.item(tools, R.drawable.sync, "刷新画面归属", "", () -> {
+            dismiss();
+            app.refresh();
+        });
+        menu.item(tools, R.drawable.guide, "接线与独立控制", "", this::about);
     }
 
     private void about() {

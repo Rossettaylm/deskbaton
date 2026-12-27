@@ -91,8 +91,8 @@ public final class MainActivity extends Activity implements Panel.Actions {
         prefs = getSharedPreferences("desktop", MODE_PRIVATE);
         String error = prepare();
         infrared = error == null;
-        computers = new Connections(this, scenes, infrared);
         panel = new Panel(this, error, this);
+        computers = new Connections(this, scenes, infrared, panel);
         setContentView(panel);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -128,6 +128,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         stopReturn();
         note = "";
         ui.removeCallbacksAndMessages(null);
+        panel.resetFeedback();
         computers.stop();
         super.onPause();
     }
@@ -224,21 +225,9 @@ public final class MainActivity extends Activity implements Panel.Actions {
                                       : "Windows 对应 LINE 1";
         if (busy != null || waiting != null)
             route = "等待画面确认";
-        String footer = ready      ? "保持应用在前台，电脑交棒时自动切换音源"
-            : computers.empty()    ? "点按电脑场景完成配对，红外遥控可独立使用"
-            : computers.size() < 2 ? "请在「设备与联动」中添加另一台电脑"
-            : holder == null       ? "无法确认当前电脑，仍可独立控制音箱"
-                                   : "前台跟随未就绪，可在设备管理中检查授权";
-        if (!infrared)
-            footer = computers.size() < 2 ? "点按未配对的电脑场景，连接电脑以切换画面和键鼠"
-                : holder == null          ? "暂时无法确认当前电脑，请在「设备与联动」中刷新画面归属"
-                                          : "可切换画面和键鼠，音箱请用原遥控器选源";
-        if (missed)
-            footer = "对准主音箱，同步时只切换音源";
         if (requested) {
             route = "已请求 HDMI 1";
             badge = "已请求切换";
-            footer = "点上方电脑，再让 Switch 休眠。未自动返回时可按显示器按键选源。";
         } else if (holder == null && busy == null && computers.size() == 2) {
             boolean online =
                 scenes.get(scenes.id("macos"), now) != null || scenes.get(scenes.id("windows"), now) != null;
@@ -246,8 +235,6 @@ public final class MainActivity extends Activity implements Panel.Actions {
                 computers.canWake(scenes.id("macos")) || computers.canWake(scenes.id("windows"));
             badge = online ? "画面待确认" : available ? "可唤醒电脑" : "独立控制";
             route = online ? "尚未确认当前电脑" : "电脑未连接";
-            if (available || online)
-                footer = "点选电脑，等待画面后同步音箱。音源和音量也可单独操作。";
         }
         String pending = "game".equals(operation) ? "正在请求 HDMI 1…"
             : "check".equals(operation)           ? "正在复核当前画面…"
@@ -265,17 +252,12 @@ public final class MainActivity extends Activity implements Panel.Actions {
             route = returning.onlyWake() ? "保留当前音源" : "等待 " + name + " 接管";
             gameInfo = returning.onlyWake() ? "正在唤醒电脑" : "等待返回电脑";
             message = returnMessage(name);
-            footer = !infrared ? "点目标电脑可停止等待，音箱请用原遥控器选源"
-                : submitted()  ? "交棒已提交，停止跟随只取消本次音箱联动"
-                               : "保持前台，对准主音箱。点目标电脑可取消等待。";
-        }
-        if (returning != null && returning.onlyWake()) {
-            badge = "正在唤醒";
-            footer = "只唤醒目标电脑，不交棒、不发音源。点目标电脑可取消等待。";
+            if (returning.onlyWake())
+                badge = "正在唤醒";
         }
         panel.render(platform, info("macos", holder, now), info("windows", holder, now),
             enable("macos", holder, now), enable("windows", holder, now), canGame, gameInfo, badge, route,
-            sync, message, footer);
+            sync, message);
     }
 
     private void hint(String text) {
@@ -645,8 +627,6 @@ public final class MainActivity extends Activity implements Panel.Actions {
                         prefs.edit().putLong("manualTime", System.currentTimeMillis()).apply();
                     if ("game".equals(target))
                         hint("已请求 HDMI 1，已发 LINE 2。请确认画面和声音。");
-                    else if (!automatic)
-                        hint("仅发送音源，请听声音确认");
                 } else if (!sent && automatic) {
                     if ("game".equals(target))
                         hint("已请求 HDMI 1，红外发送失败，可单独点 LINE 2");
