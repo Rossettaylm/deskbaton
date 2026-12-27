@@ -122,6 +122,8 @@ class Mac:
                     binary = stage / BINS / name
                     binary.unlink()
                     shutil.copy2(build / name, binary)
+                run("sips", "-s", "format", "icns", ROOT / "crates/baton-gui/icons/icon.png",
+                    "--out", stage / "Contents/Resources/DeskBaton.icns", stdout=subprocess.DEVNULL)
                 run("codesign", "--force", "--options", "runtime", "--sign", "-", stage / BINS / CLI)
                 run("codesign", "--force", "--options", "runtime", "--sign", "-", stage)
                 verify(stage)
