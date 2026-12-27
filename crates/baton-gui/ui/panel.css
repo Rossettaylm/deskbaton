@@ -397,10 +397,6 @@
 #transfers .quick .btn {
   min-height: 32px;
 }
-#manage .device-list {
-  max-height: 180px;
-  overflow: auto;
-}
 #ports .computer {
   min-width: 0;
 }
@@ -413,6 +409,11 @@
 #settings {
   max-height: 620px;
   overflow: auto;
+  scrollbar-width: none;
+}
+#settings::-webkit-scrollbar {
+  display: none;
+  width: 0;
 }
 #settings .foot {
   margin: 6px 0 0;
