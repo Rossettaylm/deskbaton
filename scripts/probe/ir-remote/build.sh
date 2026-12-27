@@ -15,13 +15,14 @@ out="$(cd "$out" && pwd)"
 work="$(mktemp -d "$out/compile.XXXXXXXX")"
 mkdir -p "$work"/{classes,test,dex}
 
-javac --release 8 -encoding UTF-8 -d "$work/test" src/Nec.java src/Remote.java Test.java
+javac --release 8 -Xlint:-options -encoding UTF-8 -d "$work/test" src/{Nec,Remote,Trial}.java Test.java
 java -cp "$work/test" org.deskbaton.irprobe.Test
 if [[ "${1:-}" == "--test" ]]; then exit 0; fi
 
 "$bt/aapt2" compile --dir res -o "$work/res.zip"
-"$bt/aapt2" link -I "$jar" --java "$work" --manifest AndroidManifest.xml -A assets -o "$work/base.apk" "$work/res.zip"
-javac --release 8 -encoding UTF-8 -cp "$jar" -d "$work/classes" src/*.java "$work/org/deskbaton/irprobe/R.java"
+"$bt/aapt2" link -I "$jar" --java "$work" --custom-package org.deskbaton.irprobe \
+    --manifest AndroidManifest.xml -A assets -A probe-assets -o "$work/base.apk" "$work/res.zip"
+javac --release 8 -Xlint:-options -encoding UTF-8 -cp "$jar" -d "$work/classes" src/*.java "$work/org/deskbaton/irprobe/R.java"
 "$bt/d8" --min-api 26 --lib "$jar" --output "$work/dex" "$work"/classes/org/deskbaton/irprobe/*.class
 (cd "$work/dex" && zip -q ../base.apk classes.dex)
 "$bt/zipalign" -f 4 "$work/base.apk" "$work/aligned.apk"
@@ -33,4 +34,11 @@ fi
 apk="$out/DeskBaton-IR.apk"
 "$bt/apksigner" sign --ks "$out/probe.jks" --ks-pass pass:android --out "$apk" "$work/aligned.apk"
 "$bt/apksigner" verify --verbose "$apk"
-"$bt/aapt" dump permissions "$apk"
+permissions="$("$bt/aapt" dump permissions "$apk")"
+echo "$permissions"
+if [[ "$permissions" != "package: org.deskbaton.speakerprobe
+uses-permission: name='android.permission.TRANSMIT_IR'" ]]; then
+    echo "独立测试包的应用 ID 或权限异常" >&2
+    exit 1
+fi
+echo "$apk"

@@ -1,9 +1,11 @@
 package org.deskbaton.irprobe;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.hardware.ConsumerIrManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
@@ -14,17 +16,25 @@ import java.io.InputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements Panel.Action {
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
     private Remote remote;
+    private Trial trial;
     private ConsumerIrManager ir;
     private Panel panel;
+    private boolean ready;
+    private boolean resumed;
 
     private String prepare() {
         try (InputStream config = getAssets().open("edifier.properties")) {
             remote = new Remote(config);
         } catch (IOException | IllegalArgumentException e) {
             return "音箱按键配置不可用";
+        }
+        try (InputStream config = getAssets().open("rc12b.properties")) {
+            trial = new Trial(remote, config);
+        } catch (IOException e) {
+            Log.w("DeskBatonIR", "候选按键不可用", e);
         }
         try {
             ir = getSystemService(ConsumerIrManager.class);
@@ -43,8 +53,9 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         String issue = prepare();
+        ready = issue == null;
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
-        panel = new Panel(this, issue, this::send);
+        panel = new Panel(this, issue, trial, this);
         if (Build.VERSION.SDK_INT >= 30) {
             panel.setOnApplyWindowInsetsListener((v, i) -> {
                 android.graphics.Insets safe = i.getInsets(
@@ -59,11 +70,24 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (remote != null) remote.setForeground(true);
+        resumed = true;
+        updateSession(hasWindowFocus());
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        updateSession(focused);
+    }
+
+    private void updateSession(boolean focused) {
+        boolean active = ready && resumed && focused;
+        if (remote != null) remote.setForeground(active);
+        if (!active && panel != null) panel.cancelTrial();
     }
 
     @Override protected void onPause() {
-        if (remote != null) remote.setForeground(false);
+        resumed = false;
+        updateSession(false);
         super.onPause();
     }
 
@@ -72,24 +96,44 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private void send(Remote.Key key, View button) {
-        if (!hasWindowFocus()) return;
+    private boolean unlocked() {
+        return getSystemService(PowerManager.class).isInteractive()
+            && !getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    @Override public void send(Remote.Key key, View button) {
+        if (!ready || !resumed || !hasWindowFocus() || !unlocked()) return;
         long ticket = remote.press(key, SystemClock.elapsedRealtime());
         if (ticket < 0) return;
+        transmit(ticket, remote.pattern(key), key.label, button, false);
+    }
+
+    @Override public void confirm(Trial.Choice choice, View button) {
+        if (!ready || !resumed || !hasWindowFocus() || !unlocked()) return;
+        long ticket = trial.confirm(choice, SystemClock.elapsedRealtime());
+        if (ticket < 0) {
+            panel.report("未发送 · 请稍后重新选择按键", true, true);
+            return;
+        }
+        String label = choice.key.label + " · " + trial.code(choice.key);
+        // 一次性确认按钮在接受点按时已经移除。
+        transmit(ticket, trial.pattern(choice.key), label, panel, true);
+    }
+
+    private void transmit(long ticket, int[] pulse, String label, View button, boolean candidate) {
         button.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         sender.execute(() -> {
             try {
-                int[] pulse = remote.pattern(key);
-                if (!remote.current(ticket)) return;
+                if (!unlocked() || !remote.current(ticket)) return;
                 ir.transmit(Nec.HZ, pulse);
-                Log.i("DeskBatonIR", "sent " + key.name());
+                Log.i("DeskBatonIR", "已发送 " + label);
                 runOnUiThread(() -> {
-                    if (remote.current(ticket)) panel.report("已发送 · " + key.label, false);
+                    if (remote.current(ticket)) panel.report("已发送 · " + label, false, candidate);
                 });
             } catch (RuntimeException e) {
                 Log.w("DeskBatonIR", "红外发送失败", e);
                 runOnUiThread(() -> {
-                    if (remote.current(ticket)) panel.report("发送失败 · " + key.label, true);
+                    if (remote.current(ticket)) panel.report("发送失败 · " + label, true, candidate);
                 });
             } finally {
                 remote.finish();

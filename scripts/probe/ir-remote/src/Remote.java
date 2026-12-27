@@ -42,16 +42,30 @@ final class Remote {
         return Nec.pattern(codes.get(key));
     }
 
+    boolean uses(int code) {
+        return codes.containsValue(code);
+    }
+
     synchronized void setForeground(boolean active) {
         foreground = active;
         session++;
     }
 
     synchronized long press(Key key, long now) {
-        if (!foreground || busy || now < nextPress || (key == Key.MUTE && now < nextMute)) return -1;
+        if (key == Key.MUTE && now < nextMute) return -1;
+        long ticket = reserve(session, now, key == Key.UP || key == Key.DOWN ? 165 : 325);
+        if (ticket >= 0 && key == Key.MUTE) nextMute = now + 800;
+        return ticket;
+    }
+
+    synchronized long foregroundSession() {
+        return foreground ? session : -1;
+    }
+
+    synchronized long reserve(long expectedSession, long now, int interval) {
+        if (!current(expectedSession) || busy || now < nextPress) return -1;
         busy = true;
-        nextPress = now + (key == Key.UP || key == Key.DOWN ? 165 : 325);
-        if (key == Key.MUTE) nextMute = now + 800;
+        nextPress = now + interval;
         return session;
     }
 

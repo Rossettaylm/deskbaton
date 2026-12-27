@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.deskbaton.clipboardsamples">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35" />
+    <application android:allowBackup="false" android:label="离线复制样本"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name="org.deskbaton.clipboardprobe.SampleActivity"
+            android:exported="true" android:permission="org.deskbaton.clipboardprobe.SAMPLE" />
+    </application>
+</manifest>

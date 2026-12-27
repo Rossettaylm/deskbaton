@@ -1,0 +1,5 @@
+        <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
+        <provider android:name=".TrialProvider"
+            android:authorities="org.deskbaton.clipboardprobe.shizuku"
+            android:multiprocess="false" android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />

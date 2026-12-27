@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.deskbaton.clipboardprobe">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35" />
+    <permission android:name="org.deskbaton.clipboardprobe.SAMPLE"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="org.deskbaton.clipboardprobe.SAMPLE" />
+    <queries>
+        <package android:name="org.deskbaton.clipboardsamples" />
+    </queries>
+    <instrumentation android:name=".ProbeRunner"
+        android:targetPackage="org.deskbaton.clipboardprobe" />
+    <application android:allowBackup="false" android:label="剪贴板离线试验"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".ProbeActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
