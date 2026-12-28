@@ -24,7 +24,12 @@ fn accepts_only_controller_frames_and_the_exact_phone_request_shape() {
     wire.kind = 1;
     assert!(parse(&wire).is_err());
     wire.kind = 0;
+    wire.payload = br#"{"type":"sleep","seq":4,"revision":3,"ticket":"current"}"#.to_vec();
+    assert!(parse(&wire).is_ok());
     for invalid in [
+        json!({"type":"sleep","seq":4,"revision":3}),
+        json!({"type":"sleep","seq":4,"revision":3,"ticket":"x","target":"other"}),
+        json!({"type":"shutdown","seq":4,"revision":3,"ticket":"x"}),
         json!({"type":"activate","revision":0,"seq":1,"target":"win"}),
         json!({"type":"activate","revision":0,"seq":1,"wol_mac":"aa:bb:cc:dd:ee:ff"}),
         json!({"type":"game","revision":0,"seq":1,"input_code":17}),
@@ -130,6 +135,8 @@ fn authorization_roundtrips_only_in_separate_phone_store_and_can_be_revoked() {
         target: None,
         hdmi1: None,
         wake: false,
+        sleep: false,
+        share_status: false,
         permissions: Permissions {
             control: false,
             follow: false,
@@ -141,6 +148,7 @@ fn authorization_roundtrips_only_in_separate_phone_store_and_can_be_revoked() {
     assert_eq!(loaded.fingerprint, "a".repeat(64));
     assert!(!loaded.permissions.control);
     assert!(!loaded.wake);
+    assert!(!loaded.sleep && !loaded.share_status);
     assert!(!std::fs::read_to_string(&path).unwrap().contains("wake"));
     save(
         &path,
@@ -159,8 +167,8 @@ fn authorization_roundtrips_only_in_separate_phone_store_and_can_be_revoked() {
 }
 
 #[test]
-fn first_controller_frame_v11_has_a_distinct_channel_and_fixed_encoding() {
-    let msg = br#"{"type":"open","version":11,"name":"OnePlus","pair":false,"commit":""}"#;
+fn first_controller_frame_v12_has_a_distinct_channel_and_fixed_encoding() {
+    let msg = br#"{"type":"open","version":12,"name":"OnePlus","pair":false,"commit":""}"#;
     let frame = Frame {
         channel: ChannelId::CONTROLLER,
         kind: 0,

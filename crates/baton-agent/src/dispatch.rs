@@ -10,6 +10,13 @@ use baton_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneCapability {
+    Status,
+    Sleep,
+}
+
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// 在本机查看手机联动状态、待核对的配对请求和核对码
@@ -34,6 +41,14 @@ pub enum Command {
     /// 允许或停止向已核对身份的手机提供本机唤醒地址和点亮输出权限
     PhoneWake {
         fingerprint: String,
+        #[arg(value_parser = ["on", "off"])]
+        mode: String,
+    },
+    /// 设置指定手机查看本机状态或请求睡眠的权限，不执行电源操作
+    PhonePermission {
+        fingerprint: String,
+        #[arg(value_enum)]
+        capability: PhoneCapability,
         #[arg(value_parser = ["on", "off"])]
         mode: String,
     },
@@ -71,14 +86,38 @@ pub enum Command {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Phone {},
-    ApprovePhone { approval: baton_net::Approval },
-    RevokePhone { fingerprint: String },
-    PhoneHdmi1 { fingerprint: String, enabled: bool },
-    PhoneWake { fingerprint: String, enabled: bool },
+    ApprovePhone {
+        approval: baton_net::Approval,
+    },
+    RevokePhone {
+        fingerprint: String,
+    },
+    PhoneHdmi1 {
+        fingerprint: String,
+        enabled: bool,
+    },
+    PhoneWake {
+        fingerprint: String,
+        enabled: bool,
+    },
+    PhonePermission {
+        fingerprint: String,
+        capability: PhoneCapability,
+        enabled: bool,
+    },
     Devices,
-    ShareStatus { fingerprint: String, enabled: bool },
-    Send { device: Target, paths: Vec<PathBuf> },
-    Result { peer: String, id: SessionId },
+    ShareStatus {
+        fingerprint: String,
+        enabled: bool,
+    },
+    Send {
+        device: Target,
+        paths: Vec<PathBuf>,
+    },
+    Result {
+        peer: String,
+        id: SessionId,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Target {
@@ -113,6 +152,17 @@ pub fn start(agent: &Agent, lab: bool) -> Result<control::Server> {
             }
             Request::RevokePhone { fingerprint } => {
                 link.revoke_phone(&fingerprint)?;
+                Ok(json!(true))
+            }
+            Request::PhonePermission {
+                fingerprint,
+                capability,
+                enabled,
+            } => {
+                match capability {
+                    PhoneCapability::Status => link.set_phone_status(&fingerprint, enabled)?,
+                    PhoneCapability::Sleep => link.set_phone_sleep(&fingerprint, enabled)?,
+                }
                 Ok(json!(true))
             }
             Request::PhoneWake {
@@ -250,6 +300,19 @@ impl Command {
                 println!("已解除手机配对");
                 return Ok(());
             }
+            Self::PhonePermission {
+                fingerprint,
+                capability,
+                mode,
+            } => {
+                call(Request::PhonePermission {
+                    fingerprint,
+                    capability,
+                    enabled: mode == "on",
+                })?;
+                println!("已更新手机权限");
+                return Ok(());
+            }
             Self::PhoneWake { fingerprint, mode } => {
                 let enabled = mode == "on";
                 let result = call(Request::PhoneWake {
@@ -383,6 +446,17 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn local_power_grants_never_accept_an_action_or_an_implicit_target() {
+        for capability in ["status", "sleep"] {
+            let mut grant = json!({"op":"phone_permission","fingerprint":"a".repeat(64),"capability":capability,"enabled":true});
+            assert!(serde_json::from_value::<Request>(grant.clone()).is_ok());
+            grant.as_object_mut().unwrap().remove("fingerprint");
+            assert!(serde_json::from_value::<Request>(grant).is_err());
+        }
+        assert!(serde_json::from_value::<Request>(json!({"op":"phone_permission","fingerprint":"a".repeat(64),"capability":"shutdown","enabled":true})).is_err());
     }
 
     #[test]

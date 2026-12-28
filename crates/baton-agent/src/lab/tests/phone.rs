@@ -26,6 +26,9 @@ fn isolated_phone_may_only_prepare_its_authorized_display_once() {
             .pair(peer, &id, &agent.link.snapshot().fingerprint)
             .await;
         let state = phone.poll().await;
+        assert_eq!(state["sleep"], false);
+        assert_eq!(state["share_status"], false);
+        assert!(state["device"].is_null());
         assert_eq!(state["wake"], false);
         assert!(state["wol_mac"].is_null());
         let activate = |seq: u64, rev: u64| json!({"type":"activate","seq":seq,"revision":rev});
@@ -55,6 +58,92 @@ fn isolated_phone_may_only_prepare_its_authorized_display_once() {
             *agent.lab.as_ref().unwrap().display.current.lock().unwrap(),
             LOCAL
         );
+    });
+}
+
+#[test]
+fn isolated_phone_sleep_requires_fresh_authorization_and_never_switches() {
+    let mac = isolated_pair();
+    let win = mac.lab.as_ref().unwrap().peer.as_ref().unwrap();
+    wait_until("模拟电脑", || mac.link.is_online(win.me())).unwrap();
+    let id = TlsIdentity::generate().unwrap();
+    let fp = auth::to_hex(&id.fingerprint);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut phone = Phone::connect(win, &id).await;
+        phone.pair(win, &id, &mac.link.snapshot().fingerprint).await;
+        let sleep = |seq: u64, revision: u64, ticket: &Value| json!({"type":"sleep","seq":seq,"revision":revision,"ticket":ticket});
+        let first = phone.poll().await;
+        let rev = first["revision"].as_u64().unwrap();
+        assert!(first["sleep_ticket"].is_null());
+        phone.send(sleep(1, rev, &json!("unauthorized"))).await;
+        assert_eq!(phone.read().await["result"], "changed");
+        win.link.set_phone_status(&fp, true).unwrap();
+        let state = phone.poll().await;
+        assert_eq!(state["device"]["battery"], 82);
+        assert_eq!(state["device"]["locked"], true);
+        assert_eq!(state["sleep"], false);
+        assert!(win.link.set_phone_sleep(&"a".repeat(64), true).is_err());
+        win.link.set_phone_status(&fp, false).unwrap();
+        win.link.set_phone_sleep(&fp, true).unwrap();
+        let state = phone.poll().await;
+        assert!(state["device"].is_null());
+        assert_eq!(state["sleep"], true);
+        assert_eq!(state["wake"], false);
+        assert!(state["sleep_ticket"].is_string());
+        phone.send(sleep(2, rev + 1, &state["sleep_ticket"])).await;
+        let changed = phone.read().await;
+        assert_eq!(changed["result"], "changed");
+        win.link.set_phone_sleep(&fp, false).unwrap();
+        phone.send(sleep(3, rev, &changed["sleep_ticket"])).await;
+        assert_eq!(phone.read().await["result"], "changed");
+        win.link.set_phone_sleep(&fp, true).unwrap();
+        let old = phone.poll().await;
+        let mut again = Phone::connect(win, &id).await;
+        assert_eq!(again.open(12).await["type"], "ready");
+        again.poll().await;
+        again.send(sleep(1, rev, &old["sleep_ticket"])).await;
+        let current = again.read().await;
+        assert_eq!(current["result"], "changed");
+        mac.files.set_auto_accept(false);
+        let probe = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(probe.path(), "测试睡眠保护").unwrap();
+        let transfer = win.files.send(mac.me(), &[probe.path().to_owned()]).unwrap();
+        wait_until("等待文件确认", || mac.files.snapshot().iter().any(|v|
+            v.id == transfer && v.phase == Phase::Pending)).unwrap();
+        again.send(sleep(2, rev, &current["sleep_ticket"])).await;
+        let blocked = again.read().await;
+        assert_eq!(blocked["result"], "changed");
+        assert_eq!(blocked["sleep_block"], "transfer");
+        assert!(blocked["sleep_ticket"].is_null());
+        win.files.cancel(mac.me(), transfer);
+        let current = again.poll().await;
+        assert_eq!(win.lab.as_ref().unwrap().power.sleep_count(), 0);
+        again.send(sleep(3, rev, &current["sleep_ticket"])).await;
+        let accepted = again.read().await;
+        assert_eq!(accepted["result"], "sleep_queued");
+        assert!(accepted["change"].is_null());
+        assert!(accepted["sleep_ticket"].is_null());
+        assert_eq!(again.poll().await["sleep_failed"], false);
+        again.send(sleep(4, rev, &current["sleep_ticket"])).await;
+        assert_eq!(again.read().await["result"], "changed");
+        assert_eq!(win.lab.as_ref().unwrap().power.sleep_count(), 1);
+        assert_eq!(mac.lab.as_ref().unwrap().power.sleep_count(), 0);
+        let mut holding = Phone::connect(&mac, &id).await;
+        holding.pair(&mac, &id, &win.link.snapshot().fingerprint).await;
+        mac.link.set_phone_sleep(&fp, true).unwrap();
+        let state = holding.poll().await;
+        assert_eq!(state["holding"], true);
+        *lock(&mac.lab.as_ref().unwrap().power.reject) = true;
+        holding.send(sleep(1, state["revision"].as_u64().unwrap(), &state["sleep_ticket"])).await;
+        assert_eq!(holding.read().await["result"], "sleep_queued");
+        assert_eq!(holding.poll().await["sleep_failed"], true);
+        assert_eq!(mac.handoffs.snapshot().request, 0);
+        assert_eq!(win.handoffs.snapshot().request, 0);
+        assert_eq!(*mac.lab.as_ref().unwrap().display.current.lock().unwrap(), LOCAL);
     });
 }
 
@@ -145,7 +234,7 @@ fn isolated_phone_hdmi1_requires_grant_and_reports_one_write_to_only_its_initiat
             3
         );
         let mut again = Phone::connect(&agent, &id).await;
-        assert_eq!(again.open(11).await["type"], "ready");
+        assert_eq!(again.open(12).await["type"], "ready");
         let snapshot = again.poll().await;
         assert!(snapshot["change"].is_null());
         assert_eq!(snapshot["result"], "ok");
@@ -201,11 +290,21 @@ fn android_emulator_roundtrip() -> Result<()> {
         let fp = pc.link.phone().grant.unwrap().fingerprint;
         pc.link.set_phone_hdmi1(&fp, true)?;
         pc.link.set_phone_wake(&fp, true)?;
+        pc.link.set_phone_status(&fp, true)?;
+        pc.link.set_phone_sleep(&fp, true)?;
     }
     assert_eq!(
         mac.link.phone().grant.unwrap().fingerprint,
         windows.link.phone().grant.unwrap().fingerprint
     );
+    println!("核对模拟状态，分别点两台的睡眠并确认");
+    wait_for("仅模拟睡眠，不切换画面", wait, || {
+        [&mac, windows]
+            .iter()
+            .all(|pc| pc.lab.as_ref().unwrap().power.sleep_count() == 1)
+    })?;
+    assert_eq!(mac.link.local_state(), AgentState::Holding);
+    assert_eq!(windows.link.local_state(), AgentState::Idle);
     for (label, target) in [("Windows", windows), ("Mac 工作", &mac)] {
         println!("点按模拟器中的「{label}」");
         wait_for("模拟接棒", wait, || {
@@ -297,7 +396,7 @@ impl Phone {
     async fn pair(&mut self, agent: &Agent, id: &TlsIdentity, target: &str) {
         let nonce = [7; 32];
         let commit = auth::to_hex(&pairing::commit(&nonce));
-        self.send(json!({"type":"open","version":11,"name":"Android","pair":true,"commit":commit}))
+        self.send(json!({"type":"open","version":12,"name":"Android","pair":true,"commit":commit}))
             .await;
         let challenge = self.read().await;
         assert!(challenge["platform"].is_string());
@@ -348,9 +447,9 @@ fn isolated_phone_tls_pair_scene_follow_reconnect_and_revoke() {
     rt.block_on(async {
         tokio::time::timeout(Duration::from_secs(18),async{
             let mut old=Phone::connect(&agent,&id).await;
-            assert_eq!(old.open(10).await["type"],"version");
+            assert_eq!(old.open(11).await["type"],"version");
             let mut unpaired=Phone::connect(&agent,&id).await;
-            assert_eq!(unpaired.open(11).await["type"],"unpaired");
+            assert_eq!(unpaired.open(12).await["type"],"unpaired");
             let mut phone=Phone::connect(&agent,&id).await;
             phone.pair(&agent,&id,&target).await;
             assert_eq!(agent.link.snapshot().paired.len(),1);
@@ -381,7 +480,7 @@ fn isolated_phone_tls_pair_scene_follow_reconnect_and_revoke() {
             assert_eq!(peer.link.local_state(),AgentState::Holding);
             assert!(phone.poll().await["change"].is_null());
             let mut reconnect=Phone::connect(&agent,&id).await;
-            assert_eq!(reconnect.open(11).await["type"],"ready");
+            assert_eq!(reconnect.open(12).await["type"],"ready");
             assert!(reconnect.poll().await["change"].is_null());
             peer.handoffs.request(None).unwrap();
             wait_until("模拟电脑切回",||agent.link.local_state()==AgentState::Holding && !peer.handoffs.snapshot().busy).unwrap();
@@ -396,7 +495,7 @@ fn isolated_phone_tls_pair_scene_follow_reconnect_and_revoke() {
             agent.link.revoke_phone(&auth::to_hex(&id.fingerprint)).unwrap();
             assert!(!agent.link.phone().online);
             let mut removed=Phone::connect(&agent,&id).await;
-            assert_eq!(removed.open(11).await["type"],"unpaired");
+            assert_eq!(removed.open(12).await["type"],"unpaired");
             assert_eq!(agent.link.snapshot().paired.len(),0);
         }).await.unwrap();
     });

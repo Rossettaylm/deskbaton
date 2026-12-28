@@ -1,14 +1,12 @@
 package org.deskbaton.irprobe;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.InputType;
-import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -27,9 +25,8 @@ final class Connections implements Link.Listener {
     private final Scenes scenes;
     private Discovery discovery;
     private Link pairing;
-    private AlertDialog dialog;
+    private DeskDialog dialog;
     private boolean running;
-    private Panel.DeviceMenu menu;
 
     Connections(MainActivity app, Scenes scenes, boolean ir, Panel panel) {
         this.panel = panel;
@@ -66,6 +63,29 @@ final class Connections implements Link.Listener {
 
     boolean canWake(String id) {
         return !wakeAddress(id).isEmpty();
+    }
+
+    boolean requestedSleep(String id) {
+        return id != null && prefs.contains("slept." + id);
+    }
+
+    private String lastOnline(String id) {
+        long time = prefs.getLong("online." + id, 0);
+        if (time == 0)
+            return "";
+        String stamp = new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
+                           .format(new java.util.Date(time));
+        return "\n上次在线 · " + stamp + (requestedSleep(id) ? " · 已请求睡眠" : "");
+    }
+
+    void confirmSleep(Computer pc, Runnable confirm) {
+        DeskDialog page = new DeskDialog(app);
+        page.header(R.drawable.sleep, "让 " + pc.label() + " 睡眠？", pc.name);
+        page.message("只让这台电脑睡眠，画面可能消失。\n不会主动切屏或切换音箱。");
+        if (!canWake(pc.id))
+            page.warning("未保存唤醒地址，之后可能需要手动唤醒。");
+        page.actions("取消", null, "睡眠", confirm);
+        show(page);
     }
 
     void reconnect(String id) {
@@ -108,7 +128,7 @@ final class Connections implements Link.Listener {
             Computer old = paired.get(pc.id);
             if (old != null && !links.containsKey(pc.id))
                 connect(old);
-            if (menu != null)
+            if (dialog instanceof Panel.DeviceMenu)
                 devices();
         });
         discovery.start();
@@ -131,6 +151,18 @@ final class Connections implements Link.Listener {
             return;
         boolean fresh = scenes.get(report.id, SystemClock.elapsedRealtime()) == null;
         scenes.received(report);
+        long now = System.currentTimeMillis();
+        String online = "online." + report.id, slept = "slept." + report.id;
+        if (fresh || Math.abs(now - prefs.getLong(online, 0)) >= 30000)
+            prefs.edit().putLong(online, now).apply();
+        if ("sleep_queued".equals(data.optString("result")))
+            prefs.edit().putLong(slept, now).putLong(online, now).apply();
+        else if (requestedSleep(report.id) && (fresh || report.sleepFailed
+                     || Math.abs(now - prefs.getLong(slept, 0)) >= 12000)) {
+            prefs.edit().remove(slept).apply();
+            if (!fresh)
+                app.sleepUnconfirmed(link.endpoint, report.sleepFailed);
+        }
         // 只有通过原证书校验的状态可更新地址。发现广播只用于尝试建立连接。
         String address = report.wake && !data.isNull("wol_mac") ? data.optString("wol_mac") : "";
         String saved = wakeAddress(report.id);
@@ -154,7 +186,7 @@ final class Connections implements Link.Listener {
                 paired.put(report.id, link.endpoint);
                 prefs.edit().putString(old.platform, link.endpoint.encode()).apply();
             }
-            if (menu != null)
+            if (dialog instanceof Panel.DeviceMenu)
                 devices();
         }
         app.onState(link, report, data, sentAt);
@@ -189,21 +221,25 @@ final class Connections implements Link.Listener {
                 }, 3200);
             }
         }
-        if (menu != null)
+        if (dialog instanceof Panel.DeviceMenu)
             devices();
     }
 
     private void dismiss() {
-        menu = null;
         if (dialog != null)
             dialog.dismiss();
         dialog = null;
     }
-    private AlertDialog.Builder builder() {
-        return new AlertDialog.Builder(app,
-            app.dark() ? android.R.style.Theme_Material_Dialog_Alert
-                       : android.R.style.Theme_Material_Light_Dialog_Alert);
+
+    private void show(DeskDialog page) {
+        dismiss();
+        dialog = page;
+        page.show(() -> {
+            if (dialog == page)
+                dialog = null;
+        });
     }
+
     private void say(String text) {
         Toast.makeText(app, text, Toast.LENGTH_SHORT).show();
     }
@@ -211,19 +247,11 @@ final class Connections implements Link.Listener {
     void devices() {
         if (!running || pairing != null)
             return;
-        if (menu == null) {
-            dismiss();
+        if (!(dialog instanceof Panel.DeviceMenu)) {
             discover();
-            menu = panel.new DeviceMenu(this::dismiss);
-            dialog = builder().setView(menu).setOnCancelListener(d -> menu = null).create();
-            android.view.Window window = dialog.getWindow();
-            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
-            window.setGravity(android.view.Gravity.BOTTOM);
-            dialog.show();
-            window.setLayout(Math.min(app.getResources().getDisplayMetrics().widthPixels,
-                                 Math.round(480 * app.getResources().getDisplayMetrics().density)),
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            show(panel.new DeviceMenu(this::dismiss));
         }
+        Panel.DeviceMenu menu = (Panel.DeviceMenu)dialog;
         menu.clear();
         LinearLayout known = paired.isEmpty() ? null : menu.group("已配对");
         long now = SystemClock.elapsedRealtime();
@@ -255,83 +283,112 @@ final class Connections implements Link.Listener {
     }
 
     private void about() {
-        dismiss();
-        AlertDialog.Builder page =
-            builder()
-                .setTitle("接线与独立控制")
-                .setMessage("Mac　USB-C　·　蓝牙\nWindows　DP　·　光纤转 LINE 1\nSwitch　HDMI 1　·　3.5 mm "
-                            + "转 LINE 2\n\n"
-                    + "首页点电脑会联动画面和音箱。用手柄先唤醒 Switch 再点「玩 "
-                      + "Switch」。返回时先点电脑，再让 Switch 休眠。未自动返回时按显示器按键选源。\n\n"
-                    + "在电脑上开启「允许手机唤醒本机」，连接后这里会出现只唤醒按钮。首页的音源和音量可独立遥"
-                      + "控。")
-                .setPositiveButton("关闭", null);
+        DeskDialog page = new DeskDialog(app);
+        page.header(R.drawable.guide, "接线与独立控制", "").addView(page.closeButton(page::dismiss));
+        LinearLayout routes = page.group(page.body, "");
+        page.item(routes, R.drawable.mac, "Mac", "USB-C  ·  蓝牙", null);
+        page.item(routes, R.drawable.win, "Windows", "DP  ·  光纤转 LINE 1", null);
+        page.item(routes, R.drawable.switch_logo, "Switch", "HDMI 1  ·  3.5 mm 转 LINE 2", null);
+        page.message("点电脑联动画面和音箱，音源和音量可单独控制。");
+        page.message("先用手柄唤醒 Switch，再点「玩 Switch」。返回时先点电脑，再让 Switch 休眠。若未自动返回，用显示器按键选源。");
         long now = SystemClock.elapsedRealtime();
+        boolean available = false;
         for (Computer pc : paired.values()) {
             Scenes.Report state = scenes.get(pc.id, now);
             if (state == null ? !canWake(pc.id) : !state.wake)
                 continue;
-            if ("macos".equals(pc.platform))
-                page.setNeutralButton("只唤醒 Mac", (d, i) -> app.wakeOnly(pc));
-            else
-                page.setNegativeButton("只唤醒 Windows", (d, i) -> app.wakeOnly(pc));
+            available = true;
+            page.option("只唤醒 " + pc.label(), false, () -> app.wakeOnly(pc));
         }
-        dialog = page.show();
+        if (!available)
+            page.warning("在电脑上开启「允许手机唤醒本机」并连接一次，即可单独唤醒电脑。");
+        show(page);
     }
 
-    private void detail(Computer pc) {
-        dismiss();
-        Scenes.Report s = scenes.get(pc.id, SystemClock.elapsedRealtime());
-        String output = s == null || s.output.isEmpty() ? "" : "\n系统输出 · " + s.output;
-        String status = s == null
-            ? errors.getOrDefault(pc.id, "等待连接")
-            : ((s.control ? "已授权交棒" : "未授权交棒") + " · " + (s.following ? "前台跟随中" : "未跟随")
-                  + " · " + (s.game ? "已授权 HDMI 1" : "未授权 HDMI 1"));
-        dialog = builder()
-                     .setTitle(pc.name)
-                     .setMessage(status + "\n"
-                         + (canWake(pc.id)             ? "已保存局域网唤醒地址"
-                                 : s != null && s.wake ? "可点亮输出，未获得唤醒地址"
-                                                       : "未开启手机唤醒")
-                         + "\n" + pc.address + " · " + pc.label() + " 对应 " + pc.defaultKey().label
-                         + output + "\n\n电脑指纹\n" + pc.id)
-                     .setNegativeButton("返回", (d, i) -> devices())
-                     .setNeutralButton("解除配对", (d, i) -> unpair(pc))
-                     .setPositiveButton("重新连接",
-                         (d, i) -> {
-                             Link link = links.remove(pc.id);
-                             if (link != null)
-                                 link.finish();
-                             scenes.disconnected(pc.id);
-                             app.onDisconnected(pc.id);
-                             connect(pc);
-                         })
-                     .show();
+    private final class Detail extends DeskDialog {
+        final Computer pc;
+        final TextView status, power, sleep, wake, access, audio;
+
+        Detail(Computer pc) {
+            super(app);
+            this.pc = pc;
+            header("macos".equals(pc.platform) ? R.drawable.mac : R.drawable.win, pc.name,
+                pc.label() + " · " + pc.address);
+            LinearLayout data = group(body, "");
+            status = value(data, "连接");
+            power = value(data, "电源");
+            sleep = value(data, "睡眠");
+            wake = value(data, "唤醒");
+            access = value(data, "权限");
+            audio = value(data, "音箱");
+            fingerprint(pc.id);
+            actions("返回", Connections.this::devices, "重新连接", () -> {
+                Link link = links.remove(pc.id);
+                if (link != null)
+                    link.finish();
+                scenes.disconnected(pc.id);
+                app.onDisconnected(pc.id);
+                connect(pc);
+            });
+            option("解除配对", true, () -> unpair(pc));
+            refresh();
+        }
+
+        private void update(TextView field, String text) {
+            if (!text.contentEquals(field.getText()))
+                field.setText(text);
+        }
+
+        void refresh() {
+            long now = SystemClock.elapsedRealtime();
+            Scenes.Report s = scenes.get(pc.id, now);
+            update(status, s == null ? errors.getOrDefault(pc.id, "等待连接") + lastOnline(pc.id)
+                : s.busy ? "交棒中" : s.holding ? "在线 · 当前电脑" : "在线");
+            update(power, s == null ? "未知" : s.powerDetails());
+            update(sleep, s == null ? "未连接" : requestedSleep(pc.id) ? "已请求睡眠"
+                : !s.sleep ? "未授权" : s.canSleep(now) ? "已授权，可睡眠" : "已授权 · " + s.sleepState(now).label);
+            update(wake, canWake(pc.id) ? "已保存局域网唤醒地址"
+                : s == null ? "未保存唤醒地址" : s.wake ? "可点亮屏幕，暂无唤醒地址" : "未开启手机唤醒");
+            update(access, s == null ? "未连接" : (s.control ? "允许交棒" : "未授权交棒") + " · "
+                + (s.following ? "前台跟随中" : "未跟随") + " · "
+                + (s.game ? "允许 HDMI 1" : "未授权 HDMI 1"));
+            update(audio, pc.label() + " 对应 " + pc.defaultKey().label
+                + (s == null || s.output.isEmpty() ? "" : "\n系统输出 · " + s.output));
+        }
+    }
+
+    void refreshDetail() {
+        if (dialog instanceof Detail && dialog.isShowing())
+            ((Detail)dialog).refresh();
+    }
+
+    void detail(Computer pc) {
+        show(new Detail(pc));
     }
 
     private void unpair(Computer pc) {
-        dismiss();
         boolean connected = scenes.get(pc.id, SystemClock.elapsedRealtime()) != null;
-        String warning = connected ? "同时撤销电脑对本机的授权。"
-                                   : "仅删除手机上的配对记录。电脑离线，请在电脑的设备管理中解除原有授权。";
-        dialog = builder()
-                     .setTitle("解除与 " + pc.name + " 的配对？")
-                     .setMessage(warning)
-                     .setPositiveButton("解除配对",
-                         (d, i) -> {
-                             if (!connected) {
-                                 remove(pc);
-                                 return;
-                             }
-                             Link link = links.get(pc.id);
-                             if (link == null || link.request("forget", null, 0) == 0)
-                                 say("连接已变化，请重试");
-                         })
-                     .setNegativeButton("取消", null)
-                     .show();
+        DeskDialog page = new DeskDialog(app, DeskDialog.Style.DANGER);
+        page.header(R.drawable.unlink, "解除配对？", pc.name);
+        if (connected)
+            page.message("手机和电脑都会删除配对记录。\n再次连接需要重新配对。");
+        else
+            page.warning("电脑离线，只能删除手机上的配对记录。请在这台电脑的设备管理中解除原有授权。");
+        page.actions("取消", null, "解除配对", () -> {
+            if (!connected) {
+                remove(pc);
+                return;
+            }
+            Link link = links.get(pc.id);
+            if (link == null || link.request("forget", null, 0) == 0)
+                say("连接已变化，请重试");
+        });
+        show(page);
     }
 
     private void remove(Computer pc) {
+        if (dialog instanceof Detail && ((Detail)dialog).pc.id.equals(pc.id))
+            dismiss();
         paired.remove(pc.id);
         Link old = links.remove(pc.id);
         if (old != null)
@@ -339,52 +396,27 @@ final class Connections implements Link.Listener {
         scenes.unbind(pc.id);
         for (Link other : links.values()) other.follow(false);
         errors.remove(pc.id);
-        prefs.edit().remove(pc.platform).remove("seen." + pc.id).remove("wol." + pc.id).apply();
+        prefs.edit().remove(pc.platform).remove("seen." + pc.id).remove("wol." + pc.id)
+            .remove("online." + pc.id).remove("slept." + pc.id).apply();
         app.onDisconnected(pc.id);
     }
 
     private void manual() {
-        dismiss();
-        EditText ip = new EditText(app);
-        ip.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        ip.setSingleLine(true);
-        ip.setHint("局域网 IPv4 或 IPv4:端口");
-        dialog = builder()
-                     .setTitle("添加电脑")
-                     .setView(ip)
-                     .setNegativeButton("取消", null)
-                     .setPositiveButton("连接",
-                         (d, i) -> {
-                             String[] split = ip.getText().toString().trim().split(":", -1);
-                             int port = 47800;
-                             try {
-                                 if (split.length == 2)
-                                     port = Integer.parseInt(split[1]);
-                             } catch (NumberFormatException ex) {
-                                 port = -1;
-                             }
-                             if (split.length > 2 || !Wire.local(split[0]) || port < 1 || port > 65535) {
-                                 say("请检查局域网 IPv4 和端口");
-                                 return;
-                             }
-                             pair(new Computer("", split[0], split[0], port, ""));
-                         })
-                     .show();
+        show(new AddressDialog(app, target -> pair(new Computer("", target.getHostString(),
+            target.getHostString(), target.getPort(), ""))));
     }
 
     private void pair(Computer pc) {
-        dismiss();
         if (paired.size() >= 2) {
             say("已绑定两台电脑，请先解除要替换的电脑");
             return;
         }
         pairing = new Link(pc, true, this);
-        dialog = builder()
-                     .setTitle("连接 " + pc.name)
-                     .setMessage("正在核对电脑身份…")
-                     .setCancelable(false)
-                     .setNegativeButton("取消", (d, i) -> cancelPair())
-                     .show();
+        DeskDialog page = new DeskDialog(app);
+        page.header(0, "正在核对电脑身份", pc.name);
+        page.requireChoice();
+        page.actions("取消", this::cancelPair, null, null);
+        show(page);
         pairing.start();
     }
 
@@ -404,26 +436,22 @@ final class Connections implements Link.Listener {
             say("已绑定同平台电脑，需先解除旧设备");
             return;
         }
-        dismiss();
-        dialog =
-            builder()
-                .setTitle("核对配对码 · " + name)
-                .setMessage(code.substring(0, 3) + " " + code.substring(3)
-                    + "\n\n请核对电脑面板上的六位数字。两边一致后，分别在电脑和本机确认。\n\n电脑指纹 · "
-                    + fingerprint.substring(0, 12))
-                .setCancelable(false)
-                .setNegativeButton("取消", (d, i) -> cancelPair())
-                .setPositiveButton("一致，配对",
-                    (d, i) -> {
-                        link.confirm(true);
-                        dialog = builder()
-                                     .setTitle("等待 " + name + " 确认")
-                                     .setMessage("配对码  " + code)
-                                     .setCancelable(false)
-                                     .setNegativeButton("取消", (a, b) -> cancelPair())
-                                     .show();
-                    })
-                .show();
+        DeskDialog page = new DeskDialog(app);
+        page.header(R.drawable.devices, "核对配对码", name);
+        page.requireChoice();
+        page.code(code);
+        page.message("请核对电脑上的六位数字。\n两边一致后，在电脑和手机上分别确认。");
+        page.fingerprint(fingerprint.substring(0, 12));
+        page.actions("取消", this::cancelPair, "一致，配对", () -> {
+            link.confirm(true);
+            DeskDialog wait = new DeskDialog(app);
+            wait.header(0, "等待电脑确认", name);
+            wait.requireChoice();
+            wait.code(code);
+            wait.actions("取消", this::cancelPair, null, null);
+            show(wait);
+        });
+        show(page);
     }
 
     @Override

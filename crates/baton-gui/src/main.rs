@@ -188,6 +188,8 @@ fn main() -> ExitCode {
             devices::decide_phone,
             devices::revoke_phone,
             devices::set_phone_hdmi1,
+            devices::set_phone_status,
+            devices::set_phone_sleep,
             devices::set_phone_wake,
             devices::set_share_status,
             devices::clipboard_pending,

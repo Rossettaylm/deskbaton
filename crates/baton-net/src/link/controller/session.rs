@@ -59,6 +59,7 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
     let id = shared.next_session.fetch_add(1, Ordering::Relaxed);
     let mut client = Client {
         wol_mac: None,
+        power: PhonePower::default(),
         shared,
         hub,
         fp,
@@ -136,6 +137,7 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
         let grant = client.grant()?;
         let mut result = "ok";
         let mut reply = 0;
+        let mut sleep = None;
         match cmd {
             Command::Poll { follow, wake_saved } => {
                 let subscribe =
@@ -151,6 +153,19 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
                 if first && !hub.handoffs.snapshot().busy {
                     client.check().await;
                 }
+            }
+            Command::Sleep {
+                revision,
+                seq,
+                ticket,
+            } if cursor.accept(seq) => {
+                reply = seq;
+                sleep = client.reserve_sleep(revision, &ticket)?;
+                result = if sleep.is_some() {
+                    "sleep_queued"
+                } else {
+                    "changed"
+                };
             }
             Command::Activate { revision, seq } if cursor.accept(seq) => {
                 reply = seq;
@@ -199,13 +214,64 @@ pub(in crate::link) async fn serve_phone<S: AsyncRead + AsyncWrite + Unpin>(
             output_due = Instant::now() + Duration::from_secs(5);
             client.refresh_audio().await;
         }
+        if reply == 0 {
+            client.refresh_status().await?;
+        }
         let frame = client.snapshot(&mut cursor, own, result, reply)?;
         send(s, frame).await?;
+        if let Some(permit) = sleep {
+            // 系统可能在调用返回前暂停进程。回执写出失败时不执行，也不在重连时补发。
+            timeout(Duration::from_secs(2), s.flush())
+                .await
+                .map_err(|_| Error::Timeout)?
+                .map_err(io)?;
+            let outcome = tokio::task::block_in_place(|| client.execute_sleep(&permit));
+            client.power.failed = outcome.is_err();
+            if let Err(e) = outcome {
+                log::warn!("手机请求睡眠未执行：{e}");
+            }
+        }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
 }
 
+#[derive(Default)]
+struct PhonePower {
+    status: Option<(baton_core::state::DeviceStatus, Instant, u64)>,
+    ticket: Option<SleepTicket>,
+    serial: u64,
+    failed: bool,
+}
+
+struct SleepTicket {
+    value: String,
+    issued: Instant,
+    revision: u64,
+    permissions: u64,
+}
+
+impl SleepTicket {
+    fn valid(&self, a: &Access, revision: u64) -> bool {
+        self.issued.elapsed() < Duration::from_secs(3)
+            && self.permissions == a.permission_revision
+            && self.revision == revision
+    }
+}
+
+#[test]
+fn sleep_ticket_expires_even_without_handoff_or_revocation() {
+    let a = Access::default();
+    let permit = SleepTicket {
+        value: "test".into(),
+        issued: Instant::now() - Duration::from_secs(4),
+        revision: 5,
+        permissions: 0,
+    };
+    assert!(!permit.valid(&a, 5));
+}
+
 struct Client<'a> {
+    power: PhonePower,
     shared: &'a Shared,
     hub: &'a Hub,
     fp: Fingerprint,
@@ -307,6 +373,96 @@ impl Client<'_> {
         self.shared.phone_changed();
         Ok(())
     }
+    async fn refresh_status(&mut self) -> Result<()> {
+        let revision = {
+            let a = lock(&self.hub.access);
+            if !self.current(&a)?.share_status {
+                self.power.status = None;
+                return Ok(());
+            }
+            a.permission_revision
+        };
+        if self
+            .power
+            .status
+            .is_some_and(|(_, at, rev)| rev == revision && at.elapsed() < Duration::from_secs(2))
+        {
+            return Ok(());
+        }
+        let Some(reader) = self.shared.status_source.clone() else {
+            return Ok(());
+        };
+        let value = timeout(
+            Duration::from_millis(750),
+            tokio::task::spawn_blocking(move || reader.sample()),
+        )
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        self.power.status = Some((value, Instant::now(), revision));
+        Ok(())
+    }
+
+    fn sleep_block(&self, p: &HandoffProgress) -> Option<&'static str> {
+        if p.busy || p.phase == Phase::Stopped {
+            Some("handoff")
+        } else if self.shared.files.get().is_some_and(|f| f.has_active()) {
+            Some("transfer")
+        } else if self
+            .shared
+            .observer
+            .as_ref()
+            .is_some_and(|o| o.installing_update())
+        {
+            Some("update")
+        } else if self.hub.power.sleep_protected() {
+            Some("protected")
+        } else {
+            None
+        }
+    }
+
+    fn may_sleep(&self, grant: &Grant) -> bool {
+        grant.sleep && grant.permissions.control && self.target(grant).is_some()
+    }
+
+    fn reserve_sleep(&mut self, revision: u64, value: &str) -> Result<Option<SleepTicket>> {
+        let Some(permit) = self.power.ticket.take() else {
+            return Ok(None);
+        };
+        let mut a = lock(&self.hub.access);
+        let p = self.hub.handoffs.snapshot();
+        if !self.may_sleep(self.current(&a)?)
+            || permit.value != value
+            || revision != p.revision
+            || !permit.valid(&a, revision)
+            || self.sleep_block(&p).is_some()
+            || a.last_sleep
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+        {
+            return Ok(None);
+        }
+        a.last_sleep = Some(Instant::now());
+        self.power.failed = false;
+        Ok(Some(permit))
+    }
+
+    fn execute_sleep(&self, permit: &SleepTicket) -> Result<()> {
+        {
+            let a = lock(&self.hub.access);
+            let p = self.hub.handoffs.snapshot();
+            if !self.may_sleep(self.current(&a)?)
+                || !permit.valid(&a, p.revision)
+                || self.sleep_block(&p).is_some()
+            {
+                return Err(Error::Power("设备状态已变化".into()));
+            }
+        }
+        self.hub.power.request_sleep()
+    }
+
     fn prepare_display(&self, revision: u64) -> Result<&'static str> {
         let mut a = lock(&self.hub.access);
         if !self.hub.wake_allowed(self.shared, self.current(&a)?) {
@@ -444,7 +600,7 @@ impl Client<'_> {
         Ok(queued.map(|p| p.request))
     }
     fn snapshot(
-        &self,
+        &mut self,
         cursor: &mut Cursor,
         own: Option<u64>,
         result: &str,
@@ -455,6 +611,35 @@ impl Client<'_> {
         let target = self.target(grant);
         let wake = self.hub.wake_allowed(self.shared, grant);
         let p = self.hub.handoffs.snapshot();
+        let sleep = self.may_sleep(grant);
+        let block = if !sleep {
+            None
+        } else if a
+            .last_sleep
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+        {
+            Some("recent")
+        } else {
+            self.sleep_block(&p)
+        };
+        self.power.ticket = (sleep && block.is_none()).then(|| {
+            self.power.serial += 1;
+            SleepTicket {
+                value: format!("{}-{}-{}", self.hub.run, self.id, self.power.serial),
+                issued: Instant::now(),
+                revision: p.revision,
+                permissions: a.permission_revision,
+            }
+        });
+        let device = self
+            .power
+            .status
+            .filter(|(_, at, rev)| {
+                grant.share_status
+                    && *rev == a.permission_revision
+                    && at.elapsed() < Duration::from_secs(5)
+            })
+            .map(|v| v.0);
         let following =
             self.hub.signals.active.load(Ordering::Acquire) == self.id && target.is_some();
         let holding = *lock(&self.shared.state) == AgentState::Holding;
@@ -488,6 +673,9 @@ impl Client<'_> {
             json!({"type":"state","seq":seq,"result":result,"revision":p.revision,"request":p.request,
                 "phase":p.phase,"busy":p.busy,"holding":holding&&!conflict,"conflict":conflict,"peer":peer,
                 "control":grant.permissions.control&&target.is_some(),"following":following,
+                "device":device,"share_status":grant.share_status,
+                "sleep":sleep,"sleep_block":block,"sleep_failed":self.power.failed,
+                "sleep_ticket":self.power.ticket.as_ref().map(|t| &t.value),
                 "game":self.hub.game_allowed(self.shared,grant),
                 "wake":wake, "wol_mac": if wake {self.wol_mac} else {None},
                 "output":a.output,"change":change,"own":own==Some(p.request)

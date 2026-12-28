@@ -48,6 +48,14 @@ int32_t deskbaton_stay_awake_end(void) {
     return DESKBATON_OK;
 }
 
+int32_t deskbaton_request_sleep(void) {
+    io_connect_t port = IOPMFindPowerManagement(MACH_PORT_NULL);
+    if (port == MACH_PORT_NULL) return DESKBATON_ERR_IO;
+    IOReturn rc = IOPMSleepSystem(port);
+    IOServiceClose(port);
+    return rc == kIOReturnSuccess ? DESKBATON_OK : DESKBATON_ERR_IO;
+}
+
 int32_t deskbaton_wake_display(void) {
     IOReturn rc = IOPMAssertionDeclareUserActivity(CFSTR("DeskBaton take over"), kIOPMUserActiveLocal,
                                                    &g_user_activity);

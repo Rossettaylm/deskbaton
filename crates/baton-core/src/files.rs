@@ -236,6 +236,10 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    pub fn has_active(&self) -> bool {
+        self.map.values().any(|s| s.view.phase.is_active())
+    }
+
     fn insert(
         &mut self,
         peer: &DeviceId,

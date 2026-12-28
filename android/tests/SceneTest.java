@@ -34,11 +34,78 @@ public final class SceneTest {
         check(WakePacket.broadcast(new byte[16], 24, "10.2.3.145") == null, "只处理本地 IPv4");
     }
 
+    private static void sleepAvailability() {
+        Scenes.Report pc = new Scenes.Report("win", "mac", 1, 0);
+        pc.control = true;
+        check("需授权".equals(pc.sleepState(1).label), "缺权限");
+        pc.sleep = true;
+        for (String[] item : new String[][] {{"handoff", "交棒中"}, {"transfer", "传输中"},
+                 {"update", "更新中"}, {"protected", "保持唤醒"}, {"recent", "已请求"},
+                 {"future", "待确认"}, {"", "待确认"}}) {
+            pc.sleepBlock = item[0];
+            check(item[1].equals(pc.sleepState(1).label) && !pc.canSleep(1), "睡眠原因 " + item[0]);
+        }
+        pc.sleepBlock = "protected";
+        pc.sleepReady = true;
+        check(!pc.canSleep(1) && pc.sleepState(1).hint.contains("60 秒"), "保护优先，不在手机计时解锁");
+        pc.sleepBlock = "";
+        pc.conflict = true;
+        check("画面冲突".equals(pc.sleepState(1).label) && !pc.canSleep(1), "持棒冲突");
+        pc.conflict = false;
+        pc.busy = true;
+        check("交棒中".equals(pc.sleepState(1).label), "交棒时不显示可用");
+        pc.busy = false;
+        check("睡眠".equals(pc.sleepState(1).label) && pc.canSleep(1), "电脑解除保护后可睡眠");
+        check(!pc.canSleep(Scenes.FRESH), "过期状态不可用");
+    }
+
+    private static void manualAddress() {
+        java.net.InetSocketAddress pc = Wire.manualAddress(" 10.0.2.2:65535 ");
+        check(pc.isUnresolved() && pc.getHostString().equals("10.0.2.2") && pc.getPort() == 65535,
+            "手动配对使用指定端口，无需 DNS");
+        check(Wire.manualAddress("192.168.1.4").getPort() == 47800, "缺省端口");
+        for (String bad : new String[] {"", "a", "1.1.1.1", "10.2.3.400", "10.0.2.2:", "10.0.2.2:0",
+                 "10.0.2.2:65536", "10.0.2.2:+8", "10.0.2.2:22:33", "10.0.2.2:99999999999"})
+            check(Wire.manualAddress(bad) == null, "地址无效时留在输入框 " + bad);
+    }
+
     public static void main(String[] args) throws Exception {
         wakePacket();
+        sleepAvailability();
+        manualAddress();
+        Scenes.Report idle = new Scenes.Report("mac","win",7,100);
+        idle.run = "a";
+        idle.control = true;
+        check(!idle.canSleep(101), "切屏权限不能代替睡眠权限");
+        idle.sleep = true;
+        idle.sleepReady = true;
+        check(idle.canSleep(101) && !idle.canSleep(4000), "只允许新鲜状态");
+        Scenes.Report refreshed = new Scenes.Report("mac","win",7,200);
+        refreshed.run = "a";
+        refreshed.sleep = refreshed.sleepReady = refreshed.control = true;
+        check(refreshed.mayConfirmSleep(idle, 210), "同一台电脑确认睡眠");
+        refreshed.holding = true;
+        check(!refreshed.mayConfirmSleep(idle, 210), "画面归属改变取消");
+        refreshed.holding = false;
+        refreshed.busy = true;
+        check(!refreshed.mayConfirmSleep(idle, 210), "交棒中拒绝");
+        refreshed.busy = false;
+        refreshed.sleepReady = false;
+        check(!refreshed.mayConfirmSleep(idle, 210), "临时保护阻止睡眠");
+        refreshed.sleepReady = true;
+        refreshed.locked = true;
+        refreshed.battery = 82;
+        check(!refreshed.powerDetails().contains("82"), "未授权隐藏详细状态");
+        refreshed.shareStatus = true;
+        check(refreshed.powerDetails().contains("已锁屏") && refreshed.powerDetails().contains("82%")
+                  && !refreshed.powerDetails().contains("接电"), "未知供电不能推断");
+        refreshed.run = "b";
+        check(!refreshed.mayConfirmSleep(idle, 210), "重启后不重放");
+        check(!Scenes.offlinePower(true, false).contains("睡眠"), "普通断线不推断睡眠");
+        check(Scenes.offlinePower(true, true).contains("已请求"), "保留请求线索");
         ReturnTest.run();
         check("956131".equals(Wire.code(filled(1), filled(2), filled(3), filled(4))), "配对协议");
-        check(Wire.VERSION == 11, "手机唤醒版本");
+        check(Wire.VERSION == 12, "手机睡眠协议版本");
         check("00010aff".equals(Wire.hex(new byte[] {0, 1, 10, -1})), "证书指纹");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Wire.send(out, "一");

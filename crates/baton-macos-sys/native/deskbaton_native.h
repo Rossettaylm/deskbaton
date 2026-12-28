@@ -66,6 +66,7 @@ int32_t deskbaton_stay_awake_begin(void);
 int32_t deskbaton_stay_awake_end(void);
 /* 声明一次本地用户活动，点亮显示输出。 */
 int32_t deskbaton_wake_display(void);
+int32_t deskbaton_request_sleep(void);
 void deskbaton_device_status(int32_t *ac, int32_t *battery, int32_t *charging, int32_t *locked);
 /* 唤醒时间戳（微秒），读取失败返回 -1。 */
 int64_t deskbaton_wake_time(void);

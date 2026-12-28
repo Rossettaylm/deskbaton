@@ -84,7 +84,7 @@ impl Agent {
         } = options;
         let power = || -> Box<dyn baton_core::ports::PowerControl> {
             match &lab {
-                Some(_) => Box::new(lab::Power),
+                Some(side) => Box::new(side.power.clone()),
                 None => baton_power::platform_power(),
             }
         };
@@ -125,7 +125,7 @@ impl Agent {
                 }
             }
             link_config.discovery = false;
-            link_config.status_source = Some(Arc::new(lab::Power));
+            link_config.status_source = Some(Arc::new(lab::Power::default()));
         } else {
             link_config.status_source = Some(Arc::new(baton_power::SystemStatus));
             baton_power::spawn_network_wake_watch(events.clone());
@@ -212,11 +212,12 @@ impl Agent {
             .with_input_code(my_code);
         let handoffs = coordinator.handoff_control(events.clone());
         let audio: Arc<dyn baton_core::ports::AudioOutput> = if lab.is_some() {
-            Arc::new(lab::Power)
+            Arc::new(lab::Power::default())
         } else {
             Arc::new(baton_display::SystemOutput)
         };
-        if let Err(e) = link.enable_phone(&data_dir, handoffs.clone(), phone_events, audio) {
+        if let Err(e) = link.enable_phone(&data_dir, handoffs.clone(), phone_events, audio, power())
+        {
             log::warn!("未启用手机联动：{e}");
         }
         let coordinator = thread::Builder::new()

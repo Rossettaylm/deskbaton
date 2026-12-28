@@ -46,9 +46,71 @@ impl PowerControl for WinPower {
         Ok(())
     }
 
+    fn sleep_protected(&self) -> bool {
+        STAY_AWAKE.is_on()
+    }
+
+    fn request_sleep(&self) -> Result<()> {
+        if self.sleep_protected() {
+            return Err(Error::Power("正在保持唤醒".into()));
+        }
+        suspend().map_err(|e| Error::Power(format!("请求睡眠失败：{e}")))
+    }
+
     fn restore_sleep(&self) -> Result<()> {
         Ok(())
     }
+}
+
+fn suspend() -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, GetLastError, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, ImpersonateSelf, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+        RevertToSelf, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME, SecurityImpersonation,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+    };
+    use windows::Win32::System::Power::SetSuspendState;
+    use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+    let mut luid = LUID::default();
+    // SAFETY: 常量名称有静态生命周期，luid 在调用期间可写。仅调整当前线程的临时令牌。
+    unsafe {
+        LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut luid)?;
+        ImpersonateSelf(SecurityImpersonation)?;
+    }
+    let mut token = HANDLE::default();
+    let mut operation = || -> windows::core::Result<()> {
+        let privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        // SAFETY: 令牌只供本线程使用，结构体包含且仅包含一个有效条目。保留全部唤醒源。
+        unsafe {
+            OpenThreadToken(
+                GetCurrentThread(),
+                TOKEN_ADJUST_PRIVILEGES,
+                true,
+                &mut token,
+            )?;
+            AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)?;
+            if GetLastError() == ERROR_NOT_ALL_ASSIGNED || !SetSuspendState(false, false, false) {
+                return Err(windows::core::Error::from_thread());
+            }
+        }
+        Ok(())
+    };
+    let result = operation();
+    // SAFETY: 已模拟本进程身份，所有错误路径均恢复线程令牌，只关闭成功打开的句柄。
+    unsafe {
+        if !token.is_invalid() {
+            let _ = CloseHandle(token);
+        }
+        RevertToSelf()?;
+    }
+    result
 }
 
 fn begin() -> Result<()> {

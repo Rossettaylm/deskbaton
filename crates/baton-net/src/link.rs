@@ -59,6 +59,9 @@ pub struct PeerAddr {
 pub trait LinkObserver: Send + Sync {
     /// 设备、配对会话、连接状态，或本机、对端的持棒状态变了，调用 [`TcpPeerLink::snapshot`] 取最新状态。
     fn changed(&self);
+    fn installing_update(&self) -> bool {
+        false
+    }
     fn phone_changed(&self) {}
     fn status_changed(&self) {}
     /// 一次性提示，如「已与 X 配对」。
@@ -214,6 +217,7 @@ impl TcpPeerLink {
             pulls: Mutex::default(),
             conns: Mutex::new(HashMap::new()),
             last_seen: Mutex::default(),
+            status_source: config.status_source.clone(),
             sample_now: Notify::new(),
             sessions: Mutex::new(HashMap::new()),
             rejected: Mutex::new(HashSet::new()),
@@ -536,6 +540,7 @@ struct Shared {
     pulls: Mutex<HashMap<(DeviceId, SessionId), file_conn::PendingPull>>,
     conns: Mutex<HashMap<DeviceId, Conn>>,
     last_seen: Mutex<HashMap<Fingerprint, Instant>>,
+    status_source: Option<Arc<dyn StatusSource>>,
     sample_now: Notify,
     sessions: Mutex<HashMap<u64, Session>>,
     /// 本次运行中被用户拒绝或取消配对的指纹。

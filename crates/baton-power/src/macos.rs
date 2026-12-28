@@ -97,6 +97,18 @@ impl PowerControl for MacPower {
         check(unsafe { sys::deskbaton_wake_display() }, "显示唤醒")
     }
 
+    fn sleep_protected(&self) -> bool {
+        STAY_AWAKE.is_on()
+    }
+
+    fn request_sleep(&self) -> Result<()> {
+        if self.sleep_protected() {
+            return Err(Error::Power("正在保持唤醒".into()));
+        }
+        // SAFETY: 原生函数自行获取并释放本次调用的电源管理端口。
+        check(unsafe { sys::deskbaton_request_sleep() }, "请求睡眠")
+    }
+
     fn restore_sleep(&self) -> Result<()> {
         if STAY_AWAKE.is_on() {
             return Ok(());

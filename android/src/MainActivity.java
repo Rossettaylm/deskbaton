@@ -5,7 +5,6 @@ import static org.deskbaton.irprobe.Remote.Key.*;
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.SharedPreferences;
-import android.content.res.Configuration;
 import android.hardware.ConsumerIrManager;
 import android.net.ConnectivityManager;
 import android.os.Build;
@@ -51,7 +50,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
                 return;
             if (waiting != null && SystemClock.elapsedRealtime() > until) {
                 waiting = null;
-                hint("未收到电脑确认，请核对画面后再操作");
+                hint("sleep".equals(operation) ? "未收到睡眠回执，请核对电脑状态" : "未收到电脑确认，请核对画面后再操作");
             }
             advanceReturn();
             render();
@@ -80,11 +79,6 @@ public final class MainActivity extends Activity implements Panel.Actions {
         }
     }
 
-    boolean dark() {
-        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-            == Configuration.UI_MODE_NIGHT_YES;
-    }
-
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -104,7 +98,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
             });
             int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            getWindow().getInsetsController().setSystemBarsAppearance(dark() ? 0 : light, light);
+            getWindow().getInsetsController().setSystemBarsAppearance(panel.dark ? 0 : light, light);
         }
     }
 
@@ -236,7 +230,8 @@ public final class MainActivity extends Activity implements Panel.Actions {
             badge = online ? "画面待确认" : available ? "可唤醒电脑" : "独立控制";
             route = online ? "尚未确认当前电脑" : "电脑未连接";
         }
-        String pending = "game".equals(operation) ? "正在请求 HDMI 1…"
+        String pending = "sleep".equals(operation) ? "正在请求电脑睡眠…"
+            : "game".equals(operation) ? "正在请求 HDMI 1…"
             : "check".equals(operation)           ? "正在复核当前画面…"
                                                     : "正在请求交棒…";
         String message = busy != null ? progress(busy)
@@ -258,6 +253,70 @@ public final class MainActivity extends Activity implements Panel.Actions {
         panel.render(platform, info("macos", holder, now), info("windows", holder, now),
             enable("macos", holder, now), enable("windows", holder, now), canGame, gameInfo, badge, route,
             sync, message);
+        boolean available = waiting == null && busy == null && returning == null;
+        showPower("macos", now, available);
+        showPower("windows", now, available);
+        computers.refreshDetail();
+    }
+
+    private void showPower(String platform, long now, boolean available) {
+        String id = scenes.id(platform);
+        Computer pc = computers.computer(id);
+        Scenes.Report r = scenes.get(id, now);
+        String status, label;
+        boolean requested = computers.requestedSleep(id);
+        if (r == null) {
+            status = Scenes.offlinePower(computers.canWake(id), requested);
+            label = computers.canWake(id) ? "唤醒" : "详情";
+        } else {
+            status = requested ? "已请求睡眠" : Boolean.TRUE.equals(r.locked) ? "已锁屏" : "在线";
+            if (r.battery != null && !requested)
+                status += " " + r.battery + "%";
+            label = requested ? "" : r.sleepState(now).label;
+        }
+        panel.power(platform, pc == null ? "" : pc.label(), status, label, r != null,
+                    available && pc != null && !(requested && r != null));
+    }
+
+    @Override
+    public void power(String platform) {
+        long now = SystemClock.elapsedRealtime();
+        if (!active || !unlocked() || waiting != null || returning != null || scenes.busy(now) != null)
+            return;
+        String id = scenes.id(platform);
+        Computer pc = computers.computer(id);
+        if (pc == null)
+            return;
+        Scenes.Report initial = scenes.get(id, now);
+        if (initial == null) {
+            if (computers.canWake(id))
+                wakeOnly(pc);
+            else
+                computers.detail(pc);
+            return;
+        }
+        if (computers.requestedSleep(id))
+            return;
+        if (!initial.canSleep(now)) {
+            hint(pc.label() + " · " + initial.sleepState(now).hint);
+            return;
+        }
+        Link connection = computers.get(id);
+        computers.confirmSleep(pc, () -> {
+            long at = SystemClock.elapsedRealtime();
+            Scenes.Report current = scenes.get(id, at);
+            if (!active || !unlocked() || waiting != null || returning != null || scenes.busy(at) != null
+                || current == null || connection != computers.get(id)
+                || !current.mayConfirmSleep(initial, at) || at - now >= 30000) {
+                hint("电脑状态已变化或确认已超时，请重新操作");
+                return;
+            }
+            submit(current, null, "sleep");
+        });
+    }
+
+    void sleepUnconfirmed(Computer pc, boolean failed) {
+        hint(pc.label() + (failed ? " 未能进入睡眠，请检查权限或正在进行的操作" : " 仍在线，未确认睡眠"));
     }
 
     private void hint(String text) {
@@ -489,7 +548,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         }
         if (waiting != null && waiting.endpoint.id.equals(id)) {
             waiting = null;
-            hint("连接已中断，请根据实际画面确认结果");
+            hint("sleep".equals(operation) ? "连接已中断，未确认睡眠" : "连接已中断，请根据实际画面确认结果");
         }
         generation++;
         render();
@@ -504,6 +563,11 @@ public final class MainActivity extends Activity implements Panel.Actions {
         if (waiting == link && data.optLong("seq") == sequence) {
             waiting = null;
             String result = data.optString("result");
+            if ("sleep".equals(operation)) {
+                hint("sleep_queued".equals(result) ? "已请求 " + link.endpoint.label() + " 睡眠"
+                                                   : r.sleepState(now).hint);
+                return;
+            }
             if ("game".equals(operation)) {
                 Remote.Key sound = scenes.gameResult(r, sequence, result, now);
                 if (!"hdmi1_requested".equals(result))

@@ -57,6 +57,13 @@ pub trait PowerControl: Send + Sync {
     fn wake_display(&self) -> Result<()>;
     /// 恢复上次运行（可能异常退出）残留的睡眠设置，agent 启动时调用。
     fn restore_sleep(&self) -> Result<()>;
+    fn sleep_protected(&self) -> bool {
+        false
+    }
+    /// 仅请求本机进入睡眠，不改变系统策略或禁用唤醒源。
+    fn request_sleep(&self) -> Result<()> {
+        Err(crate::Error::Unsupported("本机睡眠"))
+    }
 }
 
 /// 释放时恢复系统睡眠策略。

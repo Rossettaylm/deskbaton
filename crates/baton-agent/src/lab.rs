@@ -62,7 +62,20 @@ impl DisplayControl for Monitor {
     }
 }
 
-pub(super) struct Power;
+#[derive(Default, Clone)]
+pub(super) struct Power {
+    #[cfg(test)]
+    sleeps: Arc<Mutex<usize>>,
+    #[cfg(test)]
+    reject: Arc<Mutex<bool>>,
+}
+
+#[cfg(test)]
+impl Power {
+    fn sleep_count(&self) -> usize {
+        *lock(&self.sleeps)
+    }
+}
 
 impl baton_core::ports::AudioOutput for Power {
     fn output_name(&self) -> Result<String> {
@@ -87,6 +100,17 @@ impl PowerControl for Power {
     }
 
     fn wake_display(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn request_sleep(&self) -> Result<()> {
+        #[cfg(test)]
+        {
+            *lock(&self.sleeps) += 1;
+            if *lock(&self.reject) {
+                return Err(Error::Power("模拟系统拒绝睡眠".into()));
+            }
+        }
         Ok(())
     }
 
@@ -117,6 +141,7 @@ impl Notifier for Quiet {
 }
 
 pub(super) struct Side {
+    pub power: Power,
     pub display: Monitor,
     pub clipboard: Arc<Clipboard>,
     dir: TempDir,
@@ -156,6 +181,7 @@ fn start_side(mut options: Options, display: Monitor, peer: Option<Box<Agent>>) 
     Agent::start_inner(
         options,
         Some(Side {
+            power: Power::default(),
             display,
             #[cfg(test)]
             test_address: None,
@@ -322,6 +348,7 @@ pub(super) fn exercise(local: &Agent) -> Result<()> {
 mod tests {
     use super::*;
     mod phone;
+    use baton_core::ids::DeviceId;
 
     #[test]
     fn inactive_monitor_cannot_read_or_write() {
@@ -333,6 +360,12 @@ mod tests {
         assert!(monitor.set_input(&display, LOCAL).is_err());
     }
 
+    impl baton_files::FileObserver for Quiet {
+        fn changed(&self) {}
+        fn offered(&self, _: &DeviceId) {}
+        fn received(&self, _: &DeviceId, _: u32, _: Option<&std::path::Path>) {}
+    }
+
     fn isolated_pair() -> Agent {
         start(
             Options {
@@ -340,7 +373,7 @@ mod tests {
                 data_dir: Default::default(),
                 notifier: Box::new(Quiet),
                 observer: None,
-                file_observer: None,
+                file_observer: Some(Arc::new(Quiet)),
                 on_stopped: Box::new(|| {}),
             },
             Monitor::default(),
@@ -486,6 +519,7 @@ fn cross_host_clipboard_and_files() -> Result<()> {
             on_stopped: Box::new(|| {}),
         },
         Some(Side {
+            power: Power::default(),
             display: Monitor::default(),
             clipboard: clip.clone(),
             dir,

@@ -5,6 +5,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -12,7 +13,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 
 final class Wire {
-    static final int VERSION = 11;
+    static final int VERSION = 12;
     private static final int CHANNEL = 4;
     private static final int MAX = 4096;
 
@@ -26,6 +27,21 @@ final class Wire {
         }
         int a = Integer.parseInt(parts[0]), b = Integer.parseInt(parts[1]);
         return a == 10 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) || (a == 169 && b == 254);
+    }
+
+    static InetSocketAddress manualAddress(String input) {
+        String[] parts = input.trim().split(":", -1);
+        if (parts.length > 2 || !local(parts[0]))
+            return null;
+        int port = 47800;
+        if (parts.length == 2) {
+            if (!parts[1].matches("[0-9]{1,5}"))
+                return null;
+            port = Integer.parseInt(parts[1]);
+            if (port == 0 || port > 65535)
+                return null;
+        }
+        return InetSocketAddress.createUnresolved(parts[0], port);
     }
 
     static String hex(byte[] bytes) {

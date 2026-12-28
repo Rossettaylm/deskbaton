@@ -87,7 +87,7 @@ final class Link extends Thread {
                 cmd.put("seq", seq);
             if ("switch".equals(type))
                 cmd.put("target", target);
-            if ("switch".equals(type) || "game".equals(type) || "activate".equals(type))
+            if ("switch".equals(type) || "game".equals(type) || "activate".equals(type) || "sleep".equals(type))
                 cmd.put("revision", revision);
             return outgoing.offer(new Command(cmd)) ? seq : 0;
         } catch (Exception e) {
@@ -191,6 +191,7 @@ final class Link extends Thread {
             String run = hello.getString("run");
             tls.setSoTimeout(4800);
             boolean first = true;
+            String sleepTicket = "";
             while (!stopped) {
                 Command pending = first ? null : outgoing.poll(430, TimeUnit.MILLISECONDS);
                 first = false;
@@ -200,6 +201,8 @@ final class Link extends Thread {
                 JSONObject cmd = pending != null
                     ? pending.body
                     : new JSONObject().put("type", "poll").put("follow", follow).put("wake_saved", wakeSaved);
+                if ("sleep".equals(cmd.optString("type")))
+                    cmd.put("ticket", sleepTicket);
                 send(cmd);
                 JSONObject reply = read();
                 if ("forgotten".equals(reply.getString("type")) && "forget".equals(cmd.optString("type"))) {
@@ -219,6 +222,19 @@ final class Link extends Thread {
                 report.control = reply.getBoolean("control");
                 report.game = reply.getBoolean("game");
                 report.wake = reply.getBoolean("wake") && report.control;
+                sleepTicket = reply.isNull("sleep_ticket") ? "" : reply.getString("sleep_ticket");
+                report.sleep = reply.getBoolean("sleep");
+                report.sleepReady = !sleepTicket.isEmpty();
+                report.sleepFailed = reply.getBoolean("sleep_failed");
+                report.sleepBlock = reply.isNull("sleep_block") ? "" : reply.getString("sleep_block");
+                report.shareStatus = reply.getBoolean("share_status");
+                JSONObject device = reply.optJSONObject("device");
+                if (report.shareStatus && device != null) {
+                    if (!device.isNull("locked")) report.locked = device.getBoolean("locked");
+                    if (!device.isNull("ac")) report.ac = device.getBoolean("ac");
+                    if (!device.isNull("charging")) report.charging = device.getBoolean("charging");
+                    if (!device.isNull("battery")) report.battery = device.getInt("battery");
+                }
                 report.peerOnline = peer != null && peer.getBoolean("online");
                 report.following = reply.getBoolean("following");
                 report.request = reply.getLong("request");

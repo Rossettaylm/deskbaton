@@ -154,6 +154,9 @@ impl FileDownload {
 
 /// 文件会话：接收 `file_*` 控制消息和对端拨来的文件连接。各方法在网络线程上调用，不得阻塞。
 pub trait FileHandler: Send + Sync {
+    fn has_active(&self) -> bool {
+        false
+    }
     fn message(&self, from: &DeviceId, message: Message);
     /// 已配对设备拨来的文件连接；令牌由实现校验，不符时丢弃 `download`。
     fn incoming(

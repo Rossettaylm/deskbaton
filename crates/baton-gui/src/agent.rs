@@ -264,6 +264,12 @@ struct PanelObserver {
 }
 
 impl LinkObserver for PanelObserver {
+    fn installing_update(&self) -> bool {
+        self.app
+            .try_state::<crate::update::UpdateSlot>()
+            .is_some_and(|slot| slot.status().kind == crate::update::UpdateKind::Installing)
+    }
+
     fn phone_changed(&self) {
         let _ = self.app.emit_to(PANEL, "phone-changed", ());
         let Some(slot) = self.app.try_state::<AgentSlot>() else {

@@ -44,6 +44,11 @@ enum Command {
         #[serde(default)]
         wake_saved: bool,
     },
+    Sleep {
+        seq: u64,
+        revision: u64,
+        ticket: String,
+    },
     Activate {
         seq: u64,
         revision: u64,
@@ -127,6 +132,10 @@ pub struct Grant {
     pub hdmi1: Option<InputCode>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wake: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sleep: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_status: bool,
     #[serde(default)]
     pub permissions: Permissions,
 }
@@ -308,6 +317,8 @@ struct Access {
     last_activation: Option<(Instant, u64)>,
     wake_saved: bool,
     last_switch: Option<Instant>,
+    last_sleep: Option<Instant>,
+    permission_revision: u64,
 }
 
 pub(super) struct Hub {
@@ -316,6 +327,7 @@ pub(super) struct Hub {
     handoffs: HandoffControl,
     signals: Arc<ControllerEvents>,
     audio: Arc<dyn AudioOutput>,
+    power: Box<dyn baton_core::ports::PowerControl>,
     run: String,
 }
 
@@ -392,6 +404,8 @@ impl TcpPeerLink {
         grant.permissions.control = false;
         grant.hdmi1 = None;
         grant.wake = false;
+        grant.sleep = false;
+        grant.share_status = false;
         grant.target = None;
         hub.reset(&mut a, Some(grant))?;
         drop(a);
@@ -405,6 +419,7 @@ impl TcpPeerLink {
         handoffs: HandoffControl,
         signals: Arc<ControllerEvents>,
         audio: Arc<dyn AudioOutput>,
+        power: Box<dyn baton_core::ports::PowerControl>,
     ) -> Result<()> {
         let path = dir.join("controller.toml");
         let grant = load(&path)?;
@@ -416,6 +431,7 @@ impl TcpPeerLink {
                 handoffs,
                 signals,
                 audio,
+                power,
                 run,
                 access: Mutex::new(Access {
                     grant,
@@ -479,6 +495,8 @@ impl TcpPeerLink {
                 target,
                 hdmi1: None,
                 wake: false,
+                sleep: false,
+                share_status: false,
                 permissions: approval.permissions,
             })
         } else {
@@ -489,6 +507,30 @@ impl TcpPeerLink {
         let result = pending.answer.send(grant).map_err(|_| invalid());
         self.shared.phone_changed();
         result
+    }
+
+    pub fn set_phone_status(&self, fp: &str, enabled: bool) -> Result<()> {
+        self.update_phone_grant(fp, |_, grant| {
+            grant.share_status = enabled;
+            Ok(())
+        })
+    }
+
+    pub fn set_phone_sleep(&self, fp: &str, enabled: bool) -> Result<()> {
+        self.update_phone_grant(fp, |_, grant| {
+            if enabled
+                && (!grant.permissions.control
+                    || grant
+                        .target
+                        .as_ref()
+                        .and_then(|t| t.resolve(&self.shared.store))
+                        .is_none())
+            {
+                return Err(Error::Config("请先确认手机交棒授权和绑定的电脑".into()));
+            }
+            grant.sleep = enabled;
+            Ok(())
+        })
     }
 
     pub fn set_phone_wake(&self, fp: &str, enabled: bool) -> Result<()> {
@@ -528,6 +570,7 @@ impl TcpPeerLink {
             .ok_or_else(invalid)?;
         update(hub, &mut grant)?;
         save(&hub.path, Some(&grant))?;
+        a.permission_revision += 1;
         a.wake_saved &= grant.wake;
         a.grant = Some(grant);
         drop(a);

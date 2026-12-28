@@ -5,32 +5,25 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import static org.deskbaton.irprobe.Remote.Key.*;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.content.res.Configuration;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.Space;
 import android.widget.TextView;
 
-final class Panel extends ScrollView {
+final class Panel extends DeskView {
     interface Actions {
         void devices();
         void scene(String platform);
+        void power(String platform);
         void sync();
         void press(Remote.Key key);
     }
 
-    private static final int ORANGE = 0xffff8845, ON = 0xff25170c;
-    private final boolean dark, narrow, tall;
-    private final int ink, sub, line, card, slot, tint, accent, apple, blue, red, green;
+    private final boolean tall;
     private final Actions actions;
     private final String irError;
     private final LinearLayout content;
@@ -38,6 +31,7 @@ final class Panel extends ScrollView {
     private final ImageView macMark, winMark;
     private final LinearLayout mac, win, sync, game;
     private final TextView gameMeta;
+    private final PowerButton macPower, winPower;
     private final ImageView syncIcon;
     private final FrameLayout devices;
     private final StereoView stereo;
@@ -53,21 +47,8 @@ final class Panel extends ScrollView {
         this.irError = irError;
         this.actions = actions;
         Configuration c = getResources().getConfiguration();
-        dark = (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        narrow = c.screenWidthDp < 360;
         tall = !narrow && c.screenHeightDp >= 800;
-        ink = dark ? 0xfff4f4f6 : 0xff1a1a20;
-        sub = dark ? 0xffb2b4be : 0xff656670;
-        line = dark ? 0xff34353c : 0xffe0e0e4;
-        card = dark ? 0xff212227 : 0xffffffff;
-        slot = dark ? 0xff2c2d33 : 0xfff3f3f6;
-        tint = dark ? 0xff3d291e : 0xfffff2e6;
-        accent = dark ? 0xffffac79 : 0xff9c420b;
-        apple = ink;
-        blue = dark ? 0xff78bcff : 0xff2973c9;
-        red = dark ? 0xffff787f : 0xffcd2e3e;
-        green = dark ? 0xff94dfb8 : 0xff176c48;
-        setBackgroundColor(dark ? 0xff121317 : 0xfff6f6f7);
+        setBackgroundColor(canvas);
         setFillViewport(true);
         setVerticalScrollBarEnabled(false);
         content = box(false);
@@ -103,12 +84,20 @@ final class Panel extends ScrollView {
         winMark = icon(R.drawable.tick, 18, accent);
         macMeta = label("", 12, sub, false);
         winMeta = label("", 12, sub, false);
-        mac = sceneCard(R.drawable.mac, apple, "Mac 工作", macMark, macMeta, "macos");
+        mac = sceneCard(R.drawable.mac, ink, "Mac 工作", macMark, macMeta, "macos");
         win = sceneCard(R.drawable.win, blue, "Windows", winMark, winMeta, "windows");
         cards.addView(mac, stretch());
         spacer(cards, 10);
         cards.addView(win, stretch());
         append(content, cards, 10);
+        LinearLayout power = row();
+        int powerWidth = (dp(c.screenWidthDp) - side * 2 - dp(10)) / 2;
+        macPower = new PowerButton("macos", powerWidth);
+        winPower = new PowerButton("windows", powerWidth);
+        power.addView(macPower.button, stretch());
+        spacer(power, 10);
+        power.addView(winPower.button, stretch());
+        append(content, power, 6);
         game = row();
         game.setMinimumHeight(dp(tall ? 68 : 58));
         pad(game, narrow ? 11 : 15, 9);
@@ -176,7 +165,7 @@ final class Panel extends ScrollView {
             LinearLayout sources = row();
             source(sources, LINE1, R.drawable.win, blue);
             source(sources, LINE2, R.drawable.switch_logo, red);
-            source(sources, BLUETOOTH, R.drawable.mac, apple);
+            source(sources, BLUETOOTH, R.drawable.mac, ink);
             append(deck, sources, 8);
             LinearLayout volume = row();
             volume.setBackground(shape(slot, 32, 0));
@@ -229,6 +218,58 @@ final class Panel extends ScrollView {
         notice.setVisibility(message.isEmpty() ? GONE : VISIBLE);
     }
 
+    private final class PowerButton {
+        final LinearLayout button = row();
+        final TextView info = label("", narrow ? 11 : 12, sub, false);
+        final TextView action = label("", narrow ? 12 : 13, accent, true);
+        final View dot = new View(getContext());
+        String last = "";
+
+        PowerButton(String platform, int width) {
+            button.setMinimumHeight(dp(48));
+            button.setBackground(surface(card, 14, line));
+            int inset = narrow ? 8 : 12;
+            pad(button, inset, 6);
+            button.addView(dot, new LinearLayout.LayoutParams(dp(7), dp(7)));
+            spacer(button, 6);
+            float needed = info.getPaint().measureText("已锁屏 100%")
+                + action.getPaint().measureText(Scenes.SleepState.PROTECTED.label) + dp(2 * inset + 16);
+            if (width < needed) {
+                LinearLayout text = box(false);
+                append(text, info, 0);
+                append(text, action, 3);
+                button.addView(text, stretch());
+            } else {
+                button.addView(info, stretch());
+                spacer(button, 3);
+                button.addView(action);
+            }
+            button.setOnClickListener(v -> actions.power(platform));
+        }
+
+        void show(String name, String status, String label, boolean online, boolean enabled) {
+            String stamp = name + "|" + status + "|" + label + "|" + online + "|" + enabled;
+            if (last.equals(stamp))
+                return;
+            last = stamp;
+            button.setVisibility(name.isEmpty() ? INVISIBLE : VISIBLE);
+            button.setEnabled(enabled);
+            button.setAlpha(enabled ? 1f : .6f);
+            dot.setBackground(shape(online ? green : sub, 4, 0));
+            info.setText(status);
+            action.setText(label);
+            button.setContentDescription(name + "，" + status + (label.isEmpty() ? "" : "，" + label));
+        }
+    }
+
+    void power(String platform, String name, String status, String action, boolean online, boolean enabled) {
+        PowerButton item = "macos".equals(platform) ? macPower : winPower;
+        item.show(name, status, action, online, enabled);
+        View row = (View)item.button.getParent();
+        row.setVisibility(macPower.button.getVisibility() == VISIBLE
+            || winPower.button.getVisibility() == VISIBLE ? VISIBLE : GONE);
+    }
+
     void report(String message, boolean error) {
         receipt.setText(message);
         receipt.setTextColor(error ? red : accent);
@@ -247,30 +288,21 @@ final class Panel extends ScrollView {
         receipt.setTextColor(sub);
     }
 
-    final class DeviceMenu extends ScrollView {
+    final class DeviceMenu extends DeskDialog {
         private final LinearLayout entries = box(false);
         private final TextView status = label(deviceStatus, 12, statusColor, true);
 
         DeviceMenu(Runnable close) {
-            super(Panel.this.getContext());
-            setVerticalScrollBarEnabled(false);
-            LinearLayout body = box(false);
-            body.setBackground(shape(dark ? 0xff121317 : 0xfff6f6f7, 24, 0));
-            pad(body, 18, 18);
-            addView(body);
+            super(Panel.this.getContext(), Style.SHEET);
             LinearLayout head = row();
             LinearLayout title = box(false);
-            append(title, label("设备与联动", 20, ink, true), 0);
+            TextView heading = label("设备与联动", 20, ink, true);
+            heading.setAccessibilityHeading(true);
+            append(title, heading, 0);
             menuStatus = status;
             append(title, status, 4);
             head.addView(title, stretch());
-            ImageView exit = icon(R.drawable.close, 48, sub);
-            pad(exit, 14, 14);
-            exit.setBackground(surface(slot, 24, 0));
-            exit.setContentDescription("关闭");
-            exit.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-            exit.setOnClickListener(v -> close.run());
-            head.addView(exit);
+            head.addView(closeButton(close));
             append(body, head, 0);
             append(body, entries, 0);
         }
@@ -287,35 +319,7 @@ final class Panel extends ScrollView {
         }
 
         LinearLayout group(String name) {
-            append(entries, label(name, 12, sub, true), 18);
-            LinearLayout rows = box(false);
-            rows.setBackground(shape(card, 16, line));
-            append(entries, rows, 7);
-            return rows;
-        }
-
-        void item(LinearLayout rows, int resource, String name, String detail, Runnable select) {
-            if (rows.getChildCount() > 0) {
-                View rule = new View(getContext());
-                rule.setBackgroundColor(line);
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH_PARENT, 1);
-                params.setMargins(dp(48), 0, dp(14), 0);
-                rows.addView(rule, params);
-            }
-            LinearLayout button = row();
-            button.setMinimumHeight(dp(54));
-            button.setBackground(surface(0, 14, 0));
-            pad(button, 14, 11);
-            button.addView(icon(resource, 21, resource == R.drawable.win ? blue : ink));
-            spacer(button, 12);
-            LinearLayout text = box(false);
-            append(text, label(name, 15, ink, true), 0);
-            if (!detail.isEmpty())
-                append(text, label(detail, 12, sub, false), 4);
-            button.addView(text, stretch());
-            button.addView(icon(R.drawable.arrow, 15, sub));
-            button.setOnClickListener(v -> select.run());
-            append(rows, button, 0);
+            return group(entries, name);
         }
     }
 
@@ -358,7 +362,7 @@ final class Panel extends ScrollView {
         top.addView(icon(drawable, 14, color));
         spacer(top, 4);
         top.addView(label(key.label, narrow ? 12 : 14, ink, true));
-        add(button, top);
+        button.addView(top, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
         button.setOnClickListener(v -> actions.press(key));
         button.setContentDescription("只切音箱到" + key.label + "，" + key.device);
         group.addView(button, stretch());
@@ -376,71 +380,7 @@ final class Panel extends ScrollView {
         group.addView(button, new LinearLayout.LayoutParams(mute ? dp(50) : 0, dp(50), mute ? 0 : 1));
     }
 
-    private int dp(float n) {
-        return Math.round(n * getResources().getDisplayMetrics().density);
-    }
     private void space(float weight) {
         content.addView(new Space(getContext()), new LinearLayout.LayoutParams(1, 0, weight));
-    }
-    private void spacer(LinearLayout parent, int width) {
-        parent.addView(new Space(getContext()), new LinearLayout.LayoutParams(dp(width), 1));
-    }
-    private void pad(View v, int x, int y) {
-        v.setPadding(dp(x), dp(y), dp(x), dp(y));
-    }
-    private LinearLayout.LayoutParams stretch() {
-        return new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1);
-    }
-    private LinearLayout row() {
-        LinearLayout l = box(true);
-        l.setGravity(Gravity.CENTER_VERTICAL);
-        return l;
-    }
-    private LinearLayout box(boolean horizontal) {
-        LinearLayout v = new LinearLayout(getContext()) {
-            @Override
-            public CharSequence getAccessibilityClassName() {
-                return isClickable() ? Button.class.getName() : super.getAccessibilityClassName();
-            }
-        };
-        v.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        return v;
-    }
-    private void append(LinearLayout parent, View child, int top) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
-        p.topMargin = dp(top);
-        parent.addView(child, p);
-    }
-    private void add(LinearLayout parent, View child) {
-        parent.addView(child, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
-    }
-    private TextView label(String text, int size, int color, boolean bold) {
-        TextView t = new TextView(getContext());
-        t.setText(text);
-        t.setTextColor(color);
-        t.setTextSize(size);
-        t.setIncludeFontPadding(false);
-        t.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
-        return t;
-    }
-    private ImageView icon(int resource, int size, int color) {
-        ImageView v = new ImageView(getContext());
-        v.setImageResource(resource);
-        if (color != 0)
-            v.setColorFilter(color);
-        v.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
-        v.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        return v;
-    }
-    private GradientDrawable shape(int color, int radius, int border) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        bg.setCornerRadius(dp(radius));
-        if (border != 0)
-            bg.setStroke(Math.max(1, dp(.9f)), border);
-        return bg;
-    }
-    private RippleDrawable surface(int color, int radius, int border) {
-        return new RippleDrawable(ColorStateList.valueOf(0x2dff914f), shape(color, radius, border), null);
     }
 }

@@ -664,6 +664,10 @@ impl Inner {
 struct Handler(Arc<Inner>);
 
 impl FileHandler for Handler {
+    fn has_active(&self) -> bool {
+        lock(&self.0.sessions).has_active()
+    }
+
     fn message(&self, from: &DeviceId, message: Message) {
         self.0.on_message(from, message);
     }
