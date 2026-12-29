@@ -27,11 +27,10 @@ final class Panel extends DeskView {
     private final Actions actions;
     private final String irError;
     private final LinearLayout content;
-    private final TextView macMeta, winMeta, monitor, receipt, route, notice, syncText;
-    private final ImageView macMark, winMark;
-    private final LinearLayout mac, win, sync, game;
+    private final TextView monitor, receipt, route, notice, syncText;
+    private final SceneCard mac, win;
+    private final LinearLayout sync, game;
     private final TextView gameMeta;
-    private final PowerButton macPower, winPower;
     private final ImageView syncIcon;
     private final FrameLayout devices;
     private final StereoView stereo;
@@ -80,24 +79,13 @@ final class Panel extends DeskView {
         title.addView(monitor);
         append(content, title, 14);
         LinearLayout cards = row();
-        macMark = icon(R.drawable.tick, 18, accent);
-        winMark = icon(R.drawable.tick, 18, accent);
-        macMeta = label("", 12, sub, false);
-        winMeta = label("", 12, sub, false);
-        mac = sceneCard(R.drawable.mac, ink, "Mac 工作", macMark, macMeta, "macos");
-        win = sceneCard(R.drawable.win, blue, "Windows", winMark, winMeta, "windows");
-        cards.addView(mac, stretch());
+        int cardWidth = (dp(c.screenWidthDp) - side * 2 - dp(10)) / 2;
+        mac = new SceneCard(R.drawable.mac, ink, "Mac 工作", "macos", cardWidth);
+        win = new SceneCard(R.drawable.win, blue, "Windows", "windows", cardWidth);
+        cards.addView(mac.tile, stretch());
         spacer(cards, 10);
-        cards.addView(win, stretch());
+        cards.addView(win.tile, stretch());
         append(content, cards, 10);
-        LinearLayout power = row();
-        int powerWidth = (dp(c.screenWidthDp) - side * 2 - dp(10)) / 2;
-        macPower = new PowerButton("macos", powerWidth);
-        winPower = new PowerButton("windows", powerWidth);
-        power.addView(macPower.button, stretch());
-        spacer(power, 10);
-        power.addView(winPower.button, stretch());
-        append(content, power, 6);
         game = row();
         game.setMinimumHeight(dp(tall ? 68 : 58));
         pad(game, narrow ? 11 : 15, 9);
@@ -201,8 +189,8 @@ final class Panel extends DeskView {
         lamp.setBackground(shape(ready ? (dark ? 0xff67c996 : 0xff36976c) : ORANGE, 6, card));
         boolean onMac = "macos".equals(holder), onWin = "windows".equals(holder);
         monitor.setText(onMac ? "P275MV · USB-C" : onWin ? "P275MV · DP" : "");
-        showCard(mac, macMark, macMeta, onMac, enableMac, macInfo, "Mac 工作");
-        showCard(win, winMark, winMeta, onWin, enableWin, winInfo, "Windows");
+        mac.show(onMac, enableMac, macInfo);
+        win.show(onWin, enableWin, winInfo);
         game.setEnabled(canGame);
         game.setAlpha(canGame ? 1 : .62f);
         gameMeta.setText(gameInfo);
@@ -226,10 +214,10 @@ final class Panel extends DeskView {
         String last = "";
 
         PowerButton(String platform, int width) {
-            button.setMinimumHeight(dp(48));
-            button.setBackground(surface(card, 14, line));
-            int inset = narrow ? 8 : 12;
-            pad(button, inset, 6);
+            button.setMinimumHeight(dp(40));
+            button.setBackground(surface(slot, 10, 0));
+            int inset = 8;
+            pad(button, inset, narrow ? 5 : 6);
             button.addView(dot, new LinearLayout.LayoutParams(dp(7), dp(7)));
             spacer(button, 6);
             float needed = info.getPaint().measureText("已锁屏 100%")
@@ -245,6 +233,10 @@ final class Panel extends DeskView {
                 button.addView(action);
             }
             button.setOnClickListener(v -> actions.power(platform));
+        }
+
+        void tone(boolean selected) {
+            button.setBackground(surface(selected ? card : slot, 10, 0));
         }
 
         void show(String name, String status, String label, boolean online, boolean enabled) {
@@ -263,11 +255,7 @@ final class Panel extends DeskView {
     }
 
     void power(String platform, String name, String status, String action, boolean online, boolean enabled) {
-        PowerButton item = "macos".equals(platform) ? macPower : winPower;
-        item.show(name, status, action, online, enabled);
-        View row = (View)item.button.getParent();
-        row.setVisibility(macPower.button.getVisibility() == VISIBLE
-            || winPower.button.getVisibility() == VISIBLE ? VISIBLE : GONE);
+        ("macos".equals(platform) ? mac : win).power.show(name, status, action, online, enabled);
     }
 
     void report(String message, boolean error) {
@@ -323,32 +311,43 @@ final class Panel extends DeskView {
         }
     }
 
-    private void showCard(LinearLayout button, ImageView mark, TextView meta, boolean selected,
-        boolean enabled, String detail, String name) {
-        button.setEnabled(enabled);
-        button.setAlpha(enabled || selected ? 1f : .62f);
-        button.setBackground(surface(selected ? tint : card, 16, selected ? ORANGE : line));
-        mark.setVisibility(selected ? VISIBLE : INVISIBLE);
-        meta.setText(detail);
-        button.setContentDescription(name + "，" + detail + (selected ? "，当前电脑" : ""));
-    }
+    private final class SceneCard {
+        final LinearLayout tile = box(false);
+        final LinearLayout body = box(false);
+        final ImageView mark = icon(R.drawable.tick, 18, accent);
+        final TextView meta = label("", 12, sub, false);
+        final PowerButton power;
+        final String name;
 
-    private LinearLayout sceneCard(
-        int drawable, int color, String name, ImageView mark, TextView meta, String platform) {
-        LinearLayout tile = box(false);
-        pad(tile, narrow ? 12 : 16, tall ? 20 : 15);
-        LinearLayout first = row();
-        first.addView(icon(drawable, tall ? 28 : 24, color));
-        first.addView(new Space(getContext()), stretch());
-        first.addView(mark);
-        append(tile, first, 0);
-        TextView title = label(name, tall ? 18 : 16, ink, true);
-        title.setMinHeight(dp(tall ? 26 : 23));
-        append(tile, title, tall ? 16 : 11);
-        meta.setMinHeight(dp(18));
-        append(tile, meta, 3);
-        tile.setOnClickListener(v -> actions.scene(platform));
-        return tile;
+        SceneCard(int drawable, int color, String name, String platform, int width) {
+            this.name = name;
+            int padX = narrow ? 12 : 16;
+            pad(tile, padX, tall ? 16 : 13);
+            LinearLayout first = row();
+            first.addView(icon(drawable, tall ? 28 : 24, color));
+            first.addView(new Space(getContext()), stretch());
+            first.addView(mark);
+            append(body, first, 0);
+            TextView title = label(name, tall ? 18 : 16, ink, true);
+            title.setMinHeight(dp(tall ? 26 : 23));
+            append(body, title, tall ? 14 : 11);
+            meta.setMinHeight(dp(18));
+            append(body, meta, 3);
+            power = new PowerButton(platform, width - dp(2 * padX));
+            append(tile, body, 0);
+            append(tile, power.button, tall ? 13 : 10);
+            tile.setOnClickListener(v -> actions.scene(platform));
+        }
+
+        void show(boolean selected, boolean enabled, String detail) {
+            tile.setEnabled(enabled);
+            tile.setBackground(surface(selected ? tint : card, 16, selected ? ORANGE : line));
+            body.setAlpha(enabled || selected ? 1f : .62f);
+            mark.setVisibility(selected ? VISIBLE : INVISIBLE);
+            meta.setText(detail);
+            power.tone(selected);
+            tile.setContentDescription(name + "，" + detail + (selected ? "，当前电脑" : ""));
+        }
     }
 
     private void source(LinearLayout group, Remote.Key key, int drawable, int color) {
