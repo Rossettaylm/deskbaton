@@ -23,14 +23,14 @@ final class Panel extends DeskView {
         void press(Remote.Key key);
     }
 
-    private final boolean tall;
+    private final boolean tall, compact;
     private final Actions actions;
     private final String irError;
     private final LinearLayout content;
     private final TextView monitor, receipt, route, notice, syncText;
-    private final SceneCard mac, win;
-    private final LinearLayout sync, game;
-    private final TextView gameMeta;
+    final SceneCard mac, win;
+    private final SceneCard game;
+    private final LinearLayout sync;
     private final ImageView syncIcon;
     private final FrameLayout devices;
     private final StereoView stereo;
@@ -47,6 +47,7 @@ final class Panel extends DeskView {
         this.actions = actions;
         Configuration c = getResources().getConfiguration();
         tall = !narrow && c.screenHeightDp >= 800;
+        compact = c.screenWidthDp < 390;
         setBackgroundColor(canvas);
         setFillViewport(true);
         setVerticalScrollBarEnabled(false);
@@ -72,34 +73,19 @@ final class Panel extends DeskView {
         head.addView(devices, new LinearLayout.LayoutParams(dp(48), dp(48)));
         append(content, head, 0);
 
-        space(.4f);
+        space(.12f);
         LinearLayout title = row();
         title.addView(label("桌面场景", 16, ink, true), stretch());
         monitor = label("", 12, sub, false);
         title.addView(monitor);
-        append(content, title, 14);
+        append(content, title, 16);
         LinearLayout cards = row();
-        int cardWidth = (dp(c.screenWidthDp) - side * 2 - dp(10)) / 2;
-        mac = new SceneCard(R.drawable.mac, ink, "Mac 工作", "macos", cardWidth);
-        win = new SceneCard(R.drawable.win, blue, "Windows", "windows", cardWidth);
-        cards.addView(mac.tile, stretch());
-        spacer(cards, 10);
-        cards.addView(win.tile, stretch());
-        append(content, cards, 10);
-        game = row();
-        game.setMinimumHeight(dp(tall ? 68 : 58));
-        pad(game, narrow ? 11 : 15, 9);
-        game.setBackground(surface(card, 16, line));
-        game.addView(icon(R.drawable.switch_logo, 22, red));
-        TextView play = label("玩 Switch", narrow ? 13 : 15, ink, true);
-        play.setPadding(dp(9), 0, 0, 0);
-        game.addView(play, stretch());
-        gameMeta = label("", narrow ? 11 : 12, sub, false);
-        game.addView(gameMeta);
-        spacer(game, 5);
-        game.addView(icon(R.drawable.arrow, 14, sub));
-        game.setOnClickListener(v -> actions.scene("game"));
-        append(content, game, 10);
+        cards.setBaselineAligned(false);
+        mac = new SceneCard(cards, R.drawable.mac, ink, "Mac", "macos", "USB-C · 蓝牙");
+        win = new SceneCard(cards, R.drawable.win, blue, "Windows", "windows", "DP · LINE 1");
+        game = new SceneCard(cards, R.drawable.switch_logo, red, "Switch", "game",
+            irError == null ? "HDMI 1 · LINE 2" : "仅 HDMI 1");
+        append(content, cards, 12);
 
         notice = label("", 13, accent, false);
         pad(notice, 12, 9);
@@ -108,7 +94,7 @@ final class Panel extends DeskView {
         notice.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         append(content, notice, 9);
 
-        space(.42f);
+        space(.22f);
         LinearLayout deck = box(false);
         deck.setBackground(shape(card, 19, line));
         int padding = narrow ? 11 : tall ? 18 : 14;
@@ -163,15 +149,15 @@ final class Panel extends DeskView {
             step(volume, UP, R.drawable.plus, "提高音箱音量");
             append(deck, volume, tall ? 16 : 11);
         } else {
-            append(deck, label(irError + "，请用原遥控器选源和调音量。", 13, sub, false), 6);
+            append(deck, label(irError + "，请用原遥控器操作音箱。", 13, sub, false), 6);
         }
-        space(.48f);
+        space(.66f);
     }
 
-    void render(String holder, String macInfo, String winInfo, boolean enableMac, boolean enableWin,
-        boolean canGame, String gameInfo, String badge, String target, boolean canSync, String message) {
-        String stamp = holder + "|" + macInfo + "|" + winInfo + "|" + enableMac + "|" + enableWin + "|"
-            + canGame + "|" + gameInfo + "|" + badge + "|" + target + "|" + canSync + "|" + message;
+    void render(String holder, boolean canGame, String gameInfo, String badge, String target,
+        boolean canSync, String message) {
+        String stamp = holder + "|" + canGame + "|" + gameInfo + "|" + badge + "|" + target + "|" + canSync
+            + "|" + message;
         if (stamp.equals(lastRender))
             return;
         lastRender = stamp;
@@ -189,12 +175,7 @@ final class Panel extends DeskView {
         lamp.setBackground(shape(ready ? (dark ? 0xff67c996 : 0xff36976c) : ORANGE, 6, card));
         boolean onMac = "macos".equals(holder), onWin = "windows".equals(holder);
         monitor.setText(onMac ? "P275MV · USB-C" : onWin ? "P275MV · DP" : "");
-        mac.show(onMac, enableMac, macInfo);
-        win.show(onWin, enableWin, winInfo);
-        game.setEnabled(canGame);
-        game.setAlpha(canGame ? 1 : .62f);
-        gameMeta.setText(gameInfo);
-        game.setContentDescription("玩 Switch，" + gameInfo);
+        game.singleAction(canGame, gameInfo, R.drawable.arrow, "切换");
         route.setText(target);
         sync.setEnabled(canSync);
         sync.setAlpha(canSync ? 1 : .48f);
@@ -204,58 +185,6 @@ final class Panel extends DeskView {
         sync.getChildAt(0).setBackground(shape(wait ? ORANGE : card, 11, wait ? ORANGE : line));
         notice.setText(message);
         notice.setVisibility(message.isEmpty() ? GONE : VISIBLE);
-    }
-
-    private final class PowerButton {
-        final LinearLayout button = row();
-        final TextView info = label("", narrow ? 11 : 12, sub, false);
-        final TextView action = label("", narrow ? 12 : 13, accent, true);
-        final View dot = new View(getContext());
-        String last = "";
-
-        PowerButton(String platform, int width) {
-            button.setMinimumHeight(dp(40));
-            button.setBackground(surface(slot, 10, 0));
-            int inset = 8;
-            pad(button, inset, narrow ? 5 : 6);
-            button.addView(dot, new LinearLayout.LayoutParams(dp(7), dp(7)));
-            spacer(button, 6);
-            float needed = info.getPaint().measureText("已锁屏 100%")
-                + action.getPaint().measureText(Scenes.SleepState.PROTECTED.label) + dp(2 * inset + 16);
-            if (width < needed) {
-                LinearLayout text = box(false);
-                append(text, info, 0);
-                append(text, action, 3);
-                button.addView(text, stretch());
-            } else {
-                button.addView(info, stretch());
-                spacer(button, 3);
-                button.addView(action);
-            }
-            button.setOnClickListener(v -> actions.power(platform));
-        }
-
-        void tone(boolean selected) {
-            button.setBackground(surface(selected ? card : slot, 10, 0));
-        }
-
-        void show(String name, String status, String label, boolean online, boolean enabled) {
-            String stamp = name + "|" + status + "|" + label + "|" + online + "|" + enabled;
-            if (last.equals(stamp))
-                return;
-            last = stamp;
-            button.setVisibility(name.isEmpty() ? INVISIBLE : VISIBLE);
-            button.setEnabled(enabled);
-            button.setAlpha(enabled ? 1f : .6f);
-            dot.setBackground(shape(online ? green : sub, 4, 0));
-            info.setText(status);
-            action.setText(label);
-            button.setContentDescription(name + "，" + status + (label.isEmpty() ? "" : "，" + label));
-        }
-    }
-
-    void power(String platform, String name, String status, String action, boolean online, boolean enabled) {
-        ("macos".equals(platform) ? mac : win).power.show(name, status, action, online, enabled);
     }
 
     void report(String message, boolean error) {
@@ -311,42 +240,143 @@ final class Panel extends DeskView {
         }
     }
 
-    private final class SceneCard {
-        final LinearLayout tile = box(false);
-        final LinearLayout body = box(false);
-        final ImageView mark = icon(R.drawable.tick, 18, accent);
-        final TextView meta = label("", 12, sub, false);
-        final PowerButton power;
-        final String name;
+    final class SceneCard {
+        final String platform, path;
+        private final String name;
+        private final LinearLayout tile = box(false), body = box(false), footer = row();
+        private final ImageView logo, mark = icon(R.drawable.tick, 16, ON);
+        private final ImageView symbol = icon(R.drawable.guide, 16, ink);
+        private final TextView title, meta, info, action;
+        private final View.OnClickListener sceneClick, powerClick;
+        private int actionIcon;
 
-        SceneCard(int drawable, int color, String name, String platform, int width) {
+        SceneCard(LinearLayout cards, int drawable, int color, String name, String platform, String path) {
             this.name = name;
-            int padX = narrow ? 12 : 16;
-            pad(tile, padX, tall ? 16 : 13);
-            LinearLayout first = row();
-            first.addView(icon(drawable, tall ? 28 : 24, color));
-            first.addView(new Space(getContext()), stretch());
-            first.addView(mark);
-            append(body, first, 0);
-            TextView title = label(name, tall ? 18 : 16, ink, true);
-            title.setMinHeight(dp(tall ? 26 : 23));
-            append(body, title, tall ? 14 : 11);
-            meta.setMinHeight(dp(18));
-            append(body, meta, 3);
-            power = new PowerButton(platform, width - dp(2 * padX));
-            append(tile, body, 0);
-            append(tile, power.button, tall ? 13 : 10);
-            tile.setOnClickListener(v -> actions.scene(platform));
+            this.platform = platform;
+            this.path = path;
+            sceneClick = v -> actions.scene(platform);
+            powerClick = v -> actions.power(platform);
+            LinearLayout.LayoutParams column = new LinearLayout.LayoutParams(0, MATCH_PARENT, 1);
+            if (cards.getChildCount() > 0)
+                column.setMarginStart(dp(8));
+            cards.addView(tile, column);
+            tile.setClipToOutline(true);
+            pad(tile, 1, 1);
+            int inset = dp(compact ? 4 : 8);
+            body.setPadding(inset, dp(tall ? 16 : 12), inset, dp(12));
+            tile.addView(body, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1));
+            FrameLayout header = new FrameLayout(getContext());
+            int size = tall ? 32 : 28;
+            logo = icon(drawable, size, color);
+            header.addView(logo, new FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER));
+            mark.setBackground(shape(ORANGE, 8, 0));
+            pad(mark, 2, 2);
+            header.addView(mark, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP | Gravity.END));
+            append(body, header, 0);
+            title = label(name, compact ? 16 : 18, ink, true);
+            title.setGravity(Gravity.CENTER);
+            title.setMaxLines(1);
+            if (title.getTextSize() > dp(13) + 1)
+                title.setAutoSizeTextTypeUniformWithConfiguration(dp(13), Math.round(title.getTextSize()),
+                    1, android.util.TypedValue.COMPLEX_UNIT_PX);
+            title.setMinHeight(dp(24));
+            append(body, title, 12);
+            meta = label("", compact ? 11 : 12, sub, false);
+            info = label("", compact ? 11 : 12, sub, false);
+            for (TextView text : new TextView[] {meta, info}) {
+                text.setGravity(Gravity.CENTER);
+                text.setMinHeight(dp(18));
+                text.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
+                append(body, text, 4);
+            }
+            View divider = new View(getContext());
+            divider.setBackgroundColor(line);
+            LinearLayout.LayoutParams rule = new LinearLayout.LayoutParams(MATCH_PARENT, dp(1));
+            rule.setMargins(dp(10), 0, dp(10), 0);
+            tile.addView(divider, rule);
+            footer.setGravity(Gravity.CENTER);
+            pad(footer, 2, 0);
+            footer.addView(symbol);
+            action = label("", compact ? 13 : 14, ink, true);
+            action.setGravity(Gravity.CENTER);
+            action.setMinHeight(dp(48));
+            action.setPadding(dp(4), dp(6), 0, dp(6));
+            footer.addView(action, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+            append(tile, footer, 0);
         }
 
-        void show(boolean selected, boolean enabled, String detail) {
-            tile.setEnabled(enabled);
-            tile.setBackground(surface(selected ? tint : card, 16, selected ? ORANGE : line));
-            body.setAlpha(enabled || selected ? 1f : .62f);
-            mark.setVisibility(selected ? VISIBLE : INVISIBLE);
-            meta.setText(detail);
-            power.tone(selected);
-            tile.setContentDescription(name + "，" + detail + (selected ? "，当前电脑" : ""));
+        void singleAction(boolean enabled, String status, int icon, String label) {
+            show(false, enabled, path, status, sub, label);
+            setAction(icon, label, enabled, enabled ? accent : sub);
+        }
+
+        void computer(boolean current, boolean enabled, String detail, String status, int tone) {
+            show(current, enabled, detail, status, tone, null);
+        }
+
+        void power(int icon, String label, boolean enabled) {
+            setAction(icon, label, enabled, enabled ? ink : sub);
+        }
+
+        private void show(boolean current, boolean enabled, String detail, String status, int tone, String sharedAction) {
+            boolean split = sharedAction == null;
+            if (tile.getBackground() == null || tile.isSelected() != current || body.isClickable() != split) {
+                int fill = current ? tint : card;
+                tile.setSelected(current);
+                tile.setBackground(split ? shape(fill, 18, 0) : surface(fill, 18, 0));
+                tile.setForeground(shape(0, 18, current ? ORANGE : line));
+                body.setBackground(split ? surface(fill, 0, 0) : null);
+                footer.setBackground(split ? surface(fill, 0, 0) : null);
+                setTarget(tile, split ? null : sceneClick);
+                setTarget(body, split ? sceneClick : null);
+                setTarget(footer, split ? powerClick : null);
+                mark.setVisibility(current ? VISIBLE : INVISIBLE);
+            }
+            View primary = split ? body : tile;
+            primary.setEnabled(enabled);
+            logo.setAlpha(current || enabled ? 1f : .55f);
+            int titleColor = current || enabled ? ink : sub;
+            if (title.getCurrentTextColor() != titleColor)
+                title.setTextColor(titleColor);
+            if (info.getCurrentTextColor() != tone)
+                info.setTextColor(tone);
+            if (!detail.contentEquals(meta.getText()) || !status.contentEquals(info.getText())
+                || primary.getContentDescription() == null) {
+                meta.setText(detail);
+                info.setText(status);
+                primary.setContentDescription(name + "，" + detail + "，" + status
+                    + (split ? "" : "，" + sharedAction));
+            }
+        }
+
+        private void setTarget(View view, View.OnClickListener listener) {
+            view.setOnClickListener(listener);
+            view.setClickable(listener != null);
+            view.setFocusable(listener != null);
+            view.setImportantForAccessibility(listener != null ? IMPORTANT_FOR_ACCESSIBILITY_YES
+                : view == tile ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            if (listener == null) {
+                view.setEnabled(true);
+                view.setContentDescription(null);
+            }
+        }
+
+        private void setAction(int icon, String label, boolean enabled, int color) {
+            if (icon != actionIcon) {
+                actionIcon = icon;
+                symbol.setImageResource(icon);
+            }
+            if (action.getCurrentTextColor() != color) {
+                symbol.setColorFilter(color);
+                action.setTextColor(color);
+            }
+            footer.setEnabled(enabled);
+            footer.setAlpha(enabled ? 1f : .65f);
+            if (!label.contentEquals(action.getText())) {
+                action.setText(label);
+                if (footer.isClickable())
+                    footer.setContentDescription(name + "，" + label);
+            }
         }
     }
 

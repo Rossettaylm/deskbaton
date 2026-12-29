@@ -305,13 +305,13 @@ fn android_emulator_roundtrip() -> Result<()> {
     })?;
     assert_eq!(mac.link.local_state(), AgentState::Holding);
     assert_eq!(windows.link.local_state(), AgentState::Idle);
-    for (label, target) in [("Windows", windows), ("Mac 工作", &mac)] {
+    for (label, target) in [("Windows", windows), ("Mac", &mac)] {
         println!("点按模拟器中的「{label}」");
         wait_for("模拟接棒", wait, || {
             target.link.local_state() == AgentState::Holding && !target.handoffs.snapshot().busy
         })?;
     }
-    println!("点按模拟器中的「玩 Switch」");
+    println!("点按模拟器中的「Switch」");
     wait_for("请求模拟 HDMI 1", wait, || {
         mac.handoffs.snapshot().phase == baton_core::coordinator::Phase::Hdmi1Requested
     })?;
@@ -319,7 +319,7 @@ fn android_emulator_roundtrip() -> Result<()> {
     assert_eq!(windows.link.local_state(), AgentState::Idle);
     let display = &mac.lab.as_ref().unwrap().display;
     assert_eq!(*display.current.lock().unwrap(), GAME);
-    println!("点 Mac 工作，取消等待，再点一次。回车模拟 Switch 休眠后搜到 Windows");
+    println!("点 Mac，取消等待，再点一次。回车模拟 Switch 休眠后搜到 Windows");
     std::io::stdin()
         .read_line(&mut String::new())
         .map_err(io_error)?;
@@ -331,7 +331,7 @@ fn android_emulator_roundtrip() -> Result<()> {
     })?;
     assert_eq!(windows.handoffs.snapshot().request, request + 1);
     assert_eq!(*display.current.lock().unwrap(), LOCAL);
-    println!("再点玩 Switch，点 Mac 工作。回车模拟直接搜到 Mac");
+    println!("再点 Switch，点 Mac。回车模拟直接搜到 Mac");
     wait_for("再次进入模拟 HDMI 1", wait, || {
         *display.current.lock().unwrap() == GAME
     })?;

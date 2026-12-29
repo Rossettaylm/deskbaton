@@ -290,7 +290,7 @@ final class Connections implements Link.Listener {
         page.item(routes, R.drawable.win, "Windows", "DP  ·  光纤转 LINE 1", null);
         page.item(routes, R.drawable.switch_logo, "Switch", "HDMI 1  ·  3.5 mm 转 LINE 2", null);
         page.message("点电脑联动画面和音箱，音源和音量可单独控制。");
-        page.message("先用手柄唤醒 Switch，再点「玩 Switch」。返回时先点电脑，再让 Switch 休眠。若未自动返回，用显示器按键选源。");
+        page.message("先用手柄唤醒 Switch，再点「Switch」。返回时先点电脑，再让 Switch 休眠。若未自动返回，用显示器按键选源。");
         long now = SystemClock.elapsedRealtime();
         boolean available = false;
         for (Computer pc : paired.values()) {

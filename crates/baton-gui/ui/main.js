@@ -1418,7 +1418,7 @@ function phoneSwitch(phone, fingerprint, action) {
         : phone.wake_enabled ? "等待手机保存本机网卡地址" : "手机会保存本机网卡地址，可在局域网内唤醒"},
     sleep: {title: "允许手机让本机睡眠", checked: !!phone.grant?.sleep,
       hint: "手机上确认后执行，交棒、传输或更新中不可用"},
-    hdmi1: {title: "玩 Switch · 允许切到 HDMI 1", checked: phone.hdmi1_enabled,
+    hdmi1: {title: "Switch · 允许切到 HDMI 1", checked: phone.hdmi1_enabled,
       hint: phone.hdmi1_available ? "返回时让 Switch 休眠，必要时按显示器按键" : "请检查 HDMI 1 预设和显示器 KVM 模式"},
   };
   const {title, checked, hint} = options[action];

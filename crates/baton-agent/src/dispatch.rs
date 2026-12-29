@@ -52,7 +52,7 @@ pub enum Command {
         #[arg(value_parser = ["on", "off"])]
         mode: String,
     },
-    /// 授权或停用手机「玩 Switch」选择本机 HDMI 1 预设，回程可能需要显示器按键
+    /// 授权或停用手机「Switch」选择本机 HDMI 1 预设，回程可能需要显示器按键
     PhoneHdmi1 {
         fingerprint: String,
         #[arg(value_parser = ["on", "off"])]

@@ -143,24 +143,6 @@ public final class MainActivity extends Activity implements Panel.Actions {
         computers.devices();
     }
 
-    private String info(String platform, Scenes.Report holder, long now) {
-        String id = scenes.id(platform);
-        if (id == null)
-            return "点按配对";
-        if (returning != null && returning.target.equals(id)) {
-            long seconds = Math.max(0, (returning.expires - now + 999) / 1000);
-            return seconds + " 秒 · " + (submitted() ? "停止跟随" : "点此取消");
-        }
-        if (scenes.get(id, now) == null && computers.canWake(id))
-            return "离线 · 可唤醒";
-        if (scenes.get(id, now) == null && !scenes.canSwitch(holder, id, now))
-            return "未连接";
-        String path = "macos".equals(platform) ? "USB-C · 蓝牙" : "DP · LINE 1";
-        if (scenes.get(id, now) == null)
-            return "macos".equals(platform) ? "离线 · 尝试唤醒" : "离线 · 直切 DP";
-        return path;
-    }
-
     private boolean enable(String platform, Scenes.Report holder, long now) {
         String id = scenes.id(platform);
         if (returning != null)
@@ -207,7 +189,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         boolean sync = holder != null && infrared && waiting == null && busy == null && returning == null;
         boolean canGame = returning == null && waiting == null && scenes.canGame(holder, now);
         boolean requested = scenes.hdmiRequested(now) && waiting == null;
-        String gameInfo = canGame             ? (infrared ? "HDMI 1 · LINE 2" : "仅 HDMI 1")
+        String gameInfo = canGame             ? "先用手柄唤醒"
             : requested                       ? "已请求 HDMI 1"
             : waiting != null || busy != null ? "请稍候"
             : computers.size() < 2            ? "请先配对电脑"
@@ -250,32 +232,60 @@ public final class MainActivity extends Activity implements Panel.Actions {
             if (returning.onlyWake())
                 badge = "正在唤醒";
         }
-        panel.render(platform, info("macos", holder, now), info("windows", holder, now),
-            enable("macos", holder, now), enable("windows", holder, now), canGame, gameInfo, badge, route,
-            sync, message);
+        panel.render(platform, canGame, gameInfo, badge, route, sync, message);
         boolean available = waiting == null && busy == null && returning == null;
-        showPower("macos", now, available);
-        showPower("windows", now, available);
+        showComputer(panel.mac, holder, now, available);
+        showComputer(panel.win, holder, now, available);
         computers.refreshDetail();
     }
 
-    private void showPower(String platform, long now, boolean available) {
-        String id = scenes.id(platform);
-        Computer pc = computers.computer(id);
-        Scenes.Report r = scenes.get(id, now);
-        String status, label;
-        boolean requested = computers.requestedSleep(id);
-        if (r == null) {
-            status = Scenes.offlinePower(computers.canWake(id), requested);
-            label = computers.canWake(id) ? "唤醒" : "详情";
-        } else {
-            status = requested ? "已请求睡眠" : Boolean.TRUE.equals(r.locked) ? "已锁屏" : "在线";
-            if (r.battery != null && !requested)
-                status += " " + r.battery + "%";
-            label = requested ? "" : r.sleepState(now).label;
+    private void showComputer(Panel.SceneCard card, Scenes.Report holder, long now, boolean available) {
+        String id = scenes.id(card.platform);
+        boolean enabled = enable(card.platform, holder, now);
+        if (id == null) {
+            card.singleAction(enabled, "未配对", R.drawable.plus, "去配对");
+            return;
         }
-        panel.power(platform, pc == null ? "" : pc.label(), status, label, r != null,
-                    available && pc != null && !(requested && r != null));
+        Scenes.Report pc = scenes.get(id, now);
+        boolean current = pc != null && pc == holder;
+        boolean requested = computers.requestedSleep(id);
+        boolean pending = returning != null && returning.target.equals(id);
+        String detail = card.path;
+        String status;
+        int tone, icon;
+        String operationLabel;
+        if (pc == null) {
+            boolean wake = computers.canWake(id);
+            detail = Scenes.offlinePower(wake, requested);
+            if (enabled && !pending) {
+                status = wake ? "唤醒并切换" : "windows".equals(card.platform) ? "直切 DP" : "尝试唤醒并切换";
+            } else {
+                status = wake ? "可单独唤醒" : "唤醒地址未保存";
+            }
+            tone = enabled ? panel.accent : panel.sub;
+            icon = wake ? R.drawable.wake : R.drawable.guide;
+            operationLabel = wake ? "仅唤醒" : "设备详情";
+        } else {
+            boolean locked = Boolean.TRUE.equals(pc.locked);
+            status = current ? "当前画面" : locked ? "已锁屏" : "在线";
+            if (current && locked)
+                detail = "已锁屏";
+            if (pc.battery != null)
+                status += " · " + pc.battery + "%";
+            else if (!current && enabled && !pending)
+                status += " · 点击切换";
+            tone = current ? panel.accent : panel.green;
+            Scenes.SleepState sleep = pc.sleepState(now);
+            icon = sleep == Scenes.SleepState.READY && !requested ? R.drawable.sleep : R.drawable.guide;
+            operationLabel = requested ? "已请求睡眠" : sleep.label;
+        }
+        if (pending) {
+            long seconds = Math.max(0, (returning.expires - now + 999) / 1000);
+            status = seconds + " 秒 · " + (submitted() ? "停止跟随" : "点此取消");
+            tone = panel.accent;
+        }
+        card.computer(current, enabled, detail, status, tone);
+        card.power(icon, operationLabel, available && !(requested && pc != null));
     }
 
     @Override
