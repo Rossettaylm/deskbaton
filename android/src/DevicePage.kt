@@ -1,20 +1,21 @@
 package org.deskbaton.irprobe
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,13 +131,13 @@ private fun About(page: Page.About, computers: Connections) {
     Header(R.drawable.guide, "接线与独立控制", close = computers::dismiss)
     Group {
         Entry(R.drawable.mac, "Mac", "USB-C  ·  蓝牙")
-        Entry(R.drawable.win, "Windows", "DP  ·  光纤转 LINE 1")
-        Entry(R.drawable.switch_logo, "Switch", "HDMI 1  ·  3.5 mm 转 LINE 2")
+        Entry(R.drawable.win, "Windows", "DP  ·  光纤转 LINE\u00A01")
+        Entry(R.drawable.switch_logo, "Switch", "HDMI\u00A01  ·  3.5\u00A0mm 转 LINE\u00A02")
     }
     Message("点电脑联动画面和音箱，音源和音量可单独控制。")
     Message("先用手柄唤醒 Switch，再点「Switch」。返回时先点电脑，再让 Switch 休眠。若未自动返回，用显示器按键选源。")
     for (pc in page.wakeable) {
-        Action("只唤醒 ${pc.label()}", Modifier.fillMaxWidth().padding(top = 10.dp), palette.tint, palette.accent) {
+        Action("只唤醒 ${pc.label()}", Modifier.fillMaxWidth().padding(top = 10.dp), palette.tint.copy(alpha = .6f), palette.accent) {
             computers.wakeOnly(pc)
         }
     }
@@ -153,7 +155,7 @@ private fun Pairing(page: Page.Pairing, computers: Connections) {
     Header(if (compare) R.drawable.devices else 0, title, page.name)
     if (page.code.isNotEmpty()) {
         Text(page.code,
-            Modifier.fillMaxWidth().padding(top = 18.dp).background(palette.tint, RoundedCornerShape(15.dp))
+            Modifier.fillMaxWidth().padding(top = 18.dp).glassKey(15.dp, palette.tint.copy(alpha = .65f))
                 .padding(vertical = 14.dp).clearAndSetSemantics { contentDescription = "配对码 " + page.code.toList().joinToString(" ") },
             color = palette.accent, textAlign = TextAlign.Center, fontSize = 29.sp, lineHeight = 38.sp,
             fontWeight = FontWeight.Bold, letterSpacing = 2.sp, fontFamily = FontFamily.Monospace)
@@ -163,8 +165,44 @@ private fun Pairing(page: Page.Pairing, computers: Connections) {
         Fingerprint(page.fingerprint)
         Actions(computers::cancelPair, "一致，配对") { computers.acceptPair(page) }
     } else {
-        Action("取消", Modifier.padding(top = 20.dp).fillMaxWidth(), palette.slot, palette.ink, computers::cancelPair)
+        Action("取消", Modifier.padding(top = 20.dp).fillMaxWidth(), Color.Transparent, palette.ink, computers::cancelPair)
     }
+}
+
+@Composable
+private fun AddressField(
+    value: String,
+    change: (String) -> Unit,
+    modifier: Modifier,
+    label: String,
+    hint: String,
+    invalid: Boolean,
+    options: KeyboardOptions,
+    actions: KeyboardActions,
+) {
+    val colors = palette
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val ring = when {
+        invalid -> colors.red
+        focused -> if (colors.dark) colors.ORANGE else Color(0xFFC04D08)
+        else -> Color.Transparent
+    }
+    val shape = RoundedCornerShape(15.dp)
+    TextField(
+        value, change, modifier.border(1.5.dp, ring, shape).glassKey(15.dp),
+        label = { Text(label, fontSize = 12.sp) }, placeholder = { Text(hint) },
+        isError = invalid, singleLine = true, shape = shape, interactionSource = interaction,
+        keyboardOptions = options, keyboardActions = actions,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+            errorContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent, errorIndicatorColor = Color.Transparent,
+            focusedTextColor = colors.ink, unfocusedTextColor = colors.ink, errorTextColor = colors.ink,
+            unfocusedLabelColor = colors.sub, focusedLabelColor = colors.accent, errorLabelColor = colors.red,
+            focusedPlaceholderColor = colors.sub, errorPlaceholderColor = colors.sub,
+        ),
+    )
 }
 
 @Composable
@@ -180,21 +218,19 @@ private fun AddressForm(computers: Connections) {
         if (target == null) invalid = true else computers.connectAddress(target)
     }
     val addressField: @Composable (Modifier) -> Unit = { modifier ->
-        OutlinedTextField(
+        AddressField(
             ip, { ip = it; invalid = false }, modifier.focusRequester(focus),
-            label = { Text("局域网 IPv4") }, placeholder = { Text("192.168.1.10") },
-            isError = invalid, singleLine = true, shape = RoundedCornerShape(13.dp),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
-            keyboardActions = KeyboardActions(onNext = { manager.moveFocus(FocusDirection.Next) }),
+            "局域网 IPv4", "192.168.1.10", invalid,
+            KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+            KeyboardActions(onNext = { manager.moveFocus(FocusDirection.Next) }),
         )
     }
     val portField: @Composable (Modifier) -> Unit = { modifier ->
-        OutlinedTextField(
+        AddressField(
             port, { port = it; invalid = false }, modifier,
-            label = { Text("端口（可选）", fontSize = 12.sp) }, placeholder = { Text("47800") },
-            isError = invalid, singleLine = true, shape = RoundedCornerShape(13.dp),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { submit() }),
+            "端口（可选）", "47800", invalid,
+            KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+            KeyboardActions(onGo = { submit() }),
         )
     }
     Spacer(Modifier.height(16.dp))
@@ -221,13 +257,15 @@ private fun Header(icon: Int, title: String, subtitle: String = "", danger: Bool
     val colors = palette
     Row(verticalAlignment = Alignment.CenterVertically) {
         val fill = if (danger) colors.red else colors.ORANGE
-        Box(Modifier.size(44.dp).background(fill, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(44.dp).glassKey(15.dp, fill), contentAlignment = Alignment.Center) {
             if (icon == 0) CircularProgressIndicator(Modifier.size(23.dp), color = colors.ON, strokeWidth = 2.dp)
             else DeskIcon(icon, 24.dp, if (danger && !colors.dark) Color.White else colors.ON)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, Modifier.semantics { heading() }, color = colors.ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            val compact = close != null && LocalConfiguration.current.screenWidthDp < 360
+            Text(title, Modifier.semantics { heading() }, color = colors.ink, fontWeight = FontWeight.Bold,
+                fontSize = if (compact) 18.sp else 20.sp, style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
             if (subtitle.isNotEmpty()) Text(subtitle, color = colors.sub, fontSize = 13.sp)
         }
         if (close != null) Close(close)
@@ -236,7 +274,7 @@ private fun Header(icon: Int, title: String, subtitle: String = "", danger: Bool
 
 @Composable
 private fun Close(close: () -> Unit) {
-    Box(Modifier.size(48.dp).clip(CircleShape).background(palette.slot)
+    Box(Modifier.size(48.dp).glassKey(24.dp)
         .clickable(role = Role.Button, onClick = close).semantics { contentDescription = "关闭" },
         contentAlignment = Alignment.Center) {
         DeskIcon(R.drawable.close, 20.dp, palette.sub)
@@ -248,10 +286,7 @@ private fun Group(title: String = "", content: @Composable ColumnScope.() -> Uni
     val colors = palette
     Spacer(Modifier.height(16.dp))
     if (title.isNotEmpty()) Text(title, Modifier.padding(bottom = 6.dp), color = colors.sub, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    val shape = RoundedCornerShape(16.dp)
-    Column(Modifier.fillMaxWidth().clip(shape)
-        .background(if (colors.dark) Color(0x19FFFFFF) else Color(0x96FFFFFF))
-        .border(1.dp, if (colors.dark) Color(0x30FFFFFF) else Color(0xDDFFFFFF), shape), content = content)
+    Column(Modifier.fillMaxWidth().glassKey(18.dp), content = content)
 }
 
 @Composable
@@ -269,7 +304,8 @@ private fun Entry(icon: Int, title: String, detail: String = "", click: (() -> U
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = colors.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 21.sp)
-            if (detail.isNotEmpty()) Text(detail, color = colors.sub, fontSize = 13.sp, lineHeight = 18.sp)
+            if (detail.isNotEmpty()) Text(detail, color = colors.sub, fontSize = 13.sp, lineHeight = 18.sp,
+                style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
         }
         if (click != null) DeskIcon(R.drawable.arrow, 15.dp, colors.sub)
     }
@@ -284,14 +320,15 @@ private fun Fingerprint(value: String) {
 
 @Composable
 private fun Message(value: String, warning: Boolean = false) {
-    val style = if (warning) Modifier.background(palette.tint, RoundedCornerShape(13.dp)).padding(12.dp) else Modifier
+    val style = if (warning) Modifier.glassKey(14.dp, palette.tint.copy(alpha = .65f)).padding(12.dp) else Modifier
     Text(value, Modifier.fillMaxWidth().padding(top = 14.dp).then(style),
-        color = if (warning) palette.accent else palette.ink, fontSize = 15.sp, lineHeight = 22.sp)
+        color = if (warning) palette.accent else palette.ink, fontSize = 15.sp, lineHeight = 22.sp,
+        style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
 }
 
 @Composable
 private fun Action(text: String, modifier: Modifier, fill: Color, ink: Color, click: () -> Unit) {
-    Box(modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).background(fill)
+    Box(modifier.heightIn(min = 48.dp).glassKey(16.dp, fill)
         .clickable(role = Role.Button, onClick = click).padding(8.dp), contentAlignment = Alignment.Center) {
         Text(text, fontSize = 15.sp, color = ink, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
     }
@@ -306,10 +343,10 @@ private fun Actions(cancel: () -> Unit, ok: String, back: String = "取消", dan
     if (LocalConfiguration.current.fontScale > 1.3f) {
         Action(ok, Modifier.fillMaxWidth(), primary, primaryInk, accept)
         Spacer(Modifier.height(8.dp))
-        Action(back, Modifier.fillMaxWidth(), colors.slot, colors.ink, cancel)
+        Action(back, Modifier.fillMaxWidth(), Color.Transparent, colors.ink, cancel)
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Action(back, Modifier.weight(1f), colors.slot, colors.ink, cancel)
+            Action(back, Modifier.weight(1f), Color.Transparent, colors.ink, cancel)
             Action(ok, Modifier.weight(1f), primary, primaryInk, accept)
         }
     }

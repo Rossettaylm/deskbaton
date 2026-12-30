@@ -206,7 +206,7 @@ private fun SceneSection(state: HomeState, actions: HomeActions, compact: Boolea
         Label(
             state.message, 13, colors.accent,
             Modifier.fillMaxWidth().padding(top = 9.dp)
-                .background(colors.tint, RoundedCornerShape(10.dp))
+                .glassKey(12.dp, colors.tint.copy(alpha = .62f))
                 .padding(horizontal = 12.dp, vertical = 9.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite },
         )
@@ -338,7 +338,7 @@ private fun SpeakerDeck(
         tall -> 18.dp
         else -> 14.dp
     }
-    GlassPane(Modifier.fillMaxWidth().padding(top = 16.dp), radius = 26.dp) {
+    GlassPane(Modifier.fillMaxWidth().padding(top = 16.dp), radius = 26.dp, controls = true) {
         Column(Modifier.fillMaxWidth().padding(inset)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -373,7 +373,7 @@ private fun SyncButton(state: HomeState, narrow: Boolean, sync: () -> Unit) {
     val pending = state.badgeTone == Tone.ACCENT
     val color = if (pending) colors.ON else colors.ink
     val status = if (state.checking) "正在复核当前画面" else state.target
-    val surface = if (pending) Modifier.background(colors.ORANGE, CircleShape) else Modifier.glassKey(20.dp)
+    val surface = Modifier.glassKey(20.dp, if (pending) colors.ORANGE else Color.Transparent)
     val spin = if (state.checking) {
         val rotation = rememberInfiniteTransition(label = "同步复核").animateFloat(
             0f, 360f,
