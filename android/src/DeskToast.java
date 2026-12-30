@@ -54,12 +54,12 @@ final class DeskToast {
         body.addView(detail, below);
         detail.setVisibility(View.GONE);
         row.addView(body);
-        window = new PopupWindow(row, WRAP_CONTENT, WRAP_CONTENT, false);
+        window = new PopupWindow(DeskGlass.overlay(host, row, 22, true), WRAP_CONTENT, WRAP_CONTENT, false);
         window.setTouchable(false);
         window.setIsLaidOutInScreen(true);
         window.setIsClippedToScreen(true);
         window.setAnimationStyle(android.R.style.Animation_Toast);
-        window.setBackgroundDrawable(host.shape(host.dark ? host.slot : host.card, 18,
+        window.setBackgroundDrawable(host.shape(host.dark ? host.slot : host.card, 22,
             host.dark ? 0xff45464f : host.line));
         window.setElevation(host.dp(4));
     }
@@ -91,14 +91,9 @@ final class DeskToast {
     }
 
     private void open() {
-        row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-        if (host instanceof Panel && ((Panel)host).spaceBelowControls() >= row.getMeasuredHeight() + host.dp(32)) {
-            window.showAtLocation(host, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, host.dp(22));
-        } else {
-            Rect visible = new Rect();
-            host.getWindowVisibleDisplayFrame(visible);
-            window.showAtLocation(host, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, visible.top + host.dp(6));
-        }
+        Rect visible = new Rect();
+        host.getWindowVisibleDisplayFrame(visible);
+        window.showAtLocation(host, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, visible.top + host.dp(6));
     }
 
     void dismiss() {

@@ -28,7 +28,7 @@ final class Panel extends DeskView {
     private final boolean tall, compact;
     private final Actions actions;
     private final String irError;
-    private final LinearLayout content, deck;
+    private final LinearLayout content;
     private final TextView monitor, receipt, route, notice, syncText;
     final SceneCard mac, win;
     private final SceneCard game;
@@ -51,7 +51,8 @@ final class Panel extends DeskView {
         Configuration c = getResources().getConfiguration();
         tall = !narrow && c.screenHeightDp >= 800;
         compact = c.screenWidthDp < 390;
-        setBackgroundColor(canvas);
+        if (!DeskGlass.ENABLED)
+            setBackgroundColor(canvas);
         setFillViewport(true);
         setVerticalScrollBarEnabled(false);
         content = box(false);
@@ -65,10 +66,13 @@ final class Panel extends DeskView {
         name.setPadding(dp(8), 0, 0, 0);
         head.addView(name, stretch());
         devices = new FrameLayout(context);
-        devices.setBackground(surface(card, 24, line));
-        devices.addView(icon(R.drawable.devices, 24, ink),
+        FrameLayout lens = DeskGlass.pane(this, 24);
+        devices.addView(lens, MATCH_PARENT, MATCH_PARENT);
+        lens.addView(icon(R.drawable.devices, 24, ink),
             new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        devices.setForeground(surface(0, 24, 0));
         lamp = new View(context);
+        lamp.setTranslationZ(dp(4));
         FrameLayout.LayoutParams dot = new FrameLayout.LayoutParams(dp(10), dp(10), Gravity.END | Gravity.TOP);
         dot.setMargins(0, dp(3), dp(3), 0);
         devices.addView(lamp, dot);
@@ -98,11 +102,12 @@ final class Panel extends DeskView {
         append(content, notice, 9);
 
         space(.22f);
-        deck = box(false);
-        deck.setBackground(shape(card, 19, line));
+        LinearLayout deck = box(false);
+        FrameLayout speaker = DeskGlass.pane(this, 26);
         int padding = narrow ? 11 : tall ? 18 : 14;
         pad(deck, padding, padding);
-        append(content, deck, 16);
+        speaker.addView(deck, MATCH_PARENT, WRAP_CONTENT);
+        append(content, speaker, 16);
         LinearLayout deckHead = row();
         LinearLayout caption = box(false);
         caption.addView(label("漫步者 R1700BT+", narrow ? 14 : 15, ink, true));
@@ -150,7 +155,7 @@ final class Panel extends DeskView {
             source(sources, BLUETOOTH, R.drawable.mac, ink);
             append(deck, sources, 8);
             LinearLayout volume = row();
-            volume.setBackground(shape(slot, 32, 0));
+            volume.setBackground(DeskGlass.key(this, 32));
             pad(volume, 4, 4);
             step(volume, DOWN, R.drawable.minus, "降低音箱音量");
             step(volume, MUTE, R.drawable.mute, "音箱静音或恢复");
@@ -194,7 +199,7 @@ final class Panel extends DeskView {
             syncRotation.start();
         syncText.setTextColor(wait ? ON : ink);
         syncIcon.setColorFilter(wait ? ON : ink);
-        sync.getChildAt(0).setBackground(shape(wait ? ORANGE : card, 11, wait ? ORANGE : line));
+        sync.getChildAt(0).setBackground(wait ? shape(ORANGE, 20, 0) : DeskGlass.key(this, 20));
         notice.setText(message);
         notice.setVisibility(message.isEmpty() ? GONE : VISIBLE);
     }
@@ -202,10 +207,6 @@ final class Panel extends DeskView {
     void stopChecking() {
         syncRotation.cancel();
         syncIcon.setRotation(0f);
-    }
-
-    int spaceBelowControls() {
-        return getHeight() - getPaddingBottom() - deck.getBottom() + getScrollY();
     }
 
     void report(Feedback result) {
@@ -268,6 +269,7 @@ final class Panel extends DeskView {
     final class SceneCard {
         final String platform, path;
         private final String name;
+        private final FrameLayout glass = DeskGlass.pane(Panel.this, 22);
         private final LinearLayout tile = box(false), body = box(false), footer = row();
         private final ImageView logo, mark = icon(R.drawable.tick, 16, ON);
         private final ImageView symbol = icon(R.drawable.guide, 16, ink);
@@ -284,8 +286,8 @@ final class Panel extends DeskView {
             LinearLayout.LayoutParams column = new LinearLayout.LayoutParams(0, MATCH_PARENT, 1);
             if (cards.getChildCount() > 0)
                 column.setMarginStart(dp(8));
-            cards.addView(tile, column);
-            tile.setClipToOutline(true);
+            cards.addView(glass, column);
+            glass.addView(tile, MATCH_PARENT, MATCH_PARENT);
             pad(tile, 1, 1);
             int inset = dp(compact ? 4 : 8);
             body.setPadding(inset, dp(tall ? 16 : 12), inset, dp(12));
@@ -315,7 +317,7 @@ final class Panel extends DeskView {
                 append(body, text, 4);
             }
             View divider = new View(getContext());
-            divider.setBackgroundColor(line);
+            divider.setBackgroundColor(DeskGlass.ENABLED ? (dark ? 0x30ffffff : 0x281a2038) : line);
             LinearLayout.LayoutParams rule = new LinearLayout.LayoutParams(MATCH_PARENT, dp(1));
             rule.setMargins(dp(10), 0, dp(10), 0);
             tile.addView(divider, rule);
@@ -346,12 +348,12 @@ final class Panel extends DeskView {
         private void show(boolean current, boolean enabled, String detail, String status, int tone, String sharedAction) {
             boolean split = sharedAction == null;
             if (tile.getBackground() == null || tile.isSelected() != current || body.isClickable() != split) {
-                int fill = current ? tint : card;
+                int fill = current ? (DeskGlass.ENABLED ? (dark ? 0x83853408 : 0x56ffab59) : tint) : 0;
                 tile.setSelected(current);
-                tile.setBackground(split ? shape(fill, 18, 0) : surface(fill, 18, 0));
-                tile.setForeground(shape(0, 18, current ? ORANGE : line));
-                body.setBackground(split ? surface(fill, 0, 0) : null);
-                footer.setBackground(split ? surface(fill, 0, 0) : null);
+                tile.setBackground(split ? shape(fill, 22, 0) : surface(fill, 22, 0));
+                tile.setForeground(current ? shape(0, 22, ORANGE) : null);
+                body.setBackground(split ? surface(0, 0, 0) : null);
+                footer.setBackground(split ? surface(0, 0, 0) : null);
                 setTarget(tile, split ? null : sceneClick);
                 setTarget(body, split ? sceneClick : null);
                 setTarget(footer, split ? powerClick : null);
@@ -411,7 +413,7 @@ final class Panel extends DeskView {
         LinearLayout button = box(false);
         button.setGravity(Gravity.CENTER);
         button.setMinimumHeight(dp(59));
-        button.setBackground(surface(slot, 12, 0));
+        button.setBackground(surface(DeskGlass.key(this, 18)));
         LinearLayout top = row();
         top.addView(icon(drawable, 14, color));
         spacer(top, 4);
@@ -427,7 +429,7 @@ final class Panel extends DeskView {
         ImageView button = icon(drawable, mute ? 25 : 31, ink);
         button.setScaleType(ImageView.ScaleType.FIT_CENTER);
         pad(button, 0, mute ? 12 : 8);
-        button.setBackground(surface(mute ? card : slot, 26, 0));
+        button.setBackground(mute ? surface(DeskGlass.key(this, 26)) : surface(0, 26, 0));
         button.setContentDescription(title);
         button.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         button.setOnClickListener(v -> actions.press(key));

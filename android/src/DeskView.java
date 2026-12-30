@@ -30,15 +30,15 @@ abstract class DeskView extends ScrollView {
         dark = (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         narrow = c.screenWidthDp < 360;
         ink = dark ? 0xfff4f4f6 : 0xff1a1a20;
-        sub = dark ? 0xffb2b4be : 0xff656670;
+        sub = dark ? 0xffcdd3df : 0xff4c5264;
         line = dark ? 0xff34353c : 0xffe0e0e4;
         card = dark ? 0xff212227 : 0xffffffff;
         slot = dark ? 0xff2c2d33 : 0xfff3f3f6;
         tint = dark ? 0xff3d291e : 0xfffff2e6;
-        accent = dark ? 0xffffac79 : 0xff9c420b;
+        accent = dark ? 0xffffc38e : 0xff8f3700;
         blue = dark ? 0xff78bcff : 0xff2973c9;
         red = dark ? 0xffff787f : 0xffcd2e3e;
-        green = dark ? 0xff94dfb8 : 0xff176c48;
+        green = dark ? 0xff9ef1cc : 0xff145f45;
         canvas = dark ? 0xff121317 : 0xfff6f6f7;
     }
 
@@ -118,6 +118,11 @@ abstract class DeskView extends ScrollView {
         return bg;
     }
     final RippleDrawable surface(int color, int radius, int border) {
-        return new RippleDrawable(ColorStateList.valueOf(0x2dff914f), shape(color, radius, border), null);
+        if (color == 0 && border == 0)
+            return new RippleDrawable(ColorStateList.valueOf(0x2dff914f), null, shape(ink, radius, 0));
+        return surface(shape(color, radius, border));
+    }
+    final RippleDrawable surface(GradientDrawable background) {
+        return new RippleDrawable(ColorStateList.valueOf(0x2dff914f), background, null);
     }
 }

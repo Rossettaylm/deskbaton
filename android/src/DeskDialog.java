@@ -42,19 +42,21 @@ class DeskDialog extends DeskView {
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setDimAmount(dark ? .62f : .42f);
         window.setGravity(sheet ? Gravity.BOTTOM : Gravity.CENTER);
-        int base = dark && !sheet ? card : canvas;
-        GradientDrawable background = shape(base, 24, 0);
-        if (!sheet) {
-            int top = destructive ? (dark ? 0xff41252a : 0xffffe7e8) : tint;
-            background.setColors(new int[] {top, base, base}, new float[] {0f, .43f, 1f});
+        if (!DeskGlass.ENABLED) {
+            int base = dark && !sheet ? card : canvas;
+            GradientDrawable background = shape(base, 24, 0);
+            if (!sheet) {
+                int top = destructive ? (dark ? 0xff41252a : 0xffffe7e8) : tint;
+                background.setColors(new int[] {top, base, base}, new float[] {0f, .43f, 1f});
+            }
+            setBackground(background);
+            setClipToOutline(true);
         }
-        setBackground(background);
-        setClipToOutline(true);
         setVerticalScrollBarEnabled(false);
         int padding = sheet ? 18 : narrow ? 16 : 20;
         pad(body, padding, getResources().getConfiguration().screenHeightDp < 400 ? 12 : padding);
         addView(body, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        modal.setContentView(this);
+        modal.setContentView(DeskGlass.overlay(this, this, 24, false));
     }
 
     void show(Runnable closed) {
@@ -160,7 +162,9 @@ class DeskDialog extends DeskView {
         if (!name.isEmpty())
             append(parent, label(name, 12, sub, true), 18);
         LinearLayout rows = box(false);
-        rows.setBackground(shape(dark && !sheet ? slot : card, 16, line));
+        rows.setBackground(DeskGlass.ENABLED
+            ? shape(dark ? 0x19ffffff : 0x96ffffff, 16, dark ? 0x30ffffff : 0xddffffff)
+            : shape(dark && !sheet ? slot : card, 16, line));
         append(parent, rows, name.isEmpty() ? 16 : 7);
         return rows;
     }

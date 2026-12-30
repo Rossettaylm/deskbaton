@@ -88,7 +88,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         infrared = error == null;
         panel = new Panel(this, error, this);
         computers = new Connections(this, scenes, infrared, panel);
-        setContentView(panel);
+        setContentView(DeskGlass.screen(panel));
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             panel.setOnApplyWindowInsetsListener((v, i) -> {
