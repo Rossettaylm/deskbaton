@@ -1,5 +1,6 @@
 package org.deskbaton.irprobe;
 
+import static org.deskbaton.irprobe.Feedback.*;
 import static org.deskbaton.irprobe.Remote.Key.*;
 
 import android.app.Activity;
@@ -32,8 +33,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
     private Panel panel;
     private Connections computers;
     private SharedPreferences prefs;
-    private String note = "", missTarget = "", missId = "", missSource = "";
-    private long noteUntil;
+    private String missTarget = "", missId = "", missSource = "";
     private Link waiting;
     private ReturnPlan returning;
     private Thread wakeWorker;
@@ -50,7 +50,8 @@ public final class MainActivity extends Activity implements Panel.Actions {
                 return;
             if (waiting != null && SystemClock.elapsedRealtime() > until) {
                 waiting = null;
-                hint("sleep".equals(operation) ? "未收到睡眠回执，请核对电脑状态" : "未收到电脑确认，请核对画面后再操作");
+                feedback("sleep".equals(operation) ? error("未收到睡眠回执", "请核对电脑状态")
+                                                   : error("未收到电脑确认", "请核对画面后再操作"));
             }
             advanceReturn();
             render();
@@ -120,7 +121,8 @@ public final class MainActivity extends Activity implements Panel.Actions {
             remote.setForeground(false);
         waiting = null;
         stopReturn();
-        note = "";
+        panel.stopChecking();
+        panel.clearToast();
         ui.removeCallbacksAndMessages(null);
         panel.resetFeedback();
         computers.stop();
@@ -147,7 +149,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         String id = scenes.id(platform);
         if (returning != null)
             return returning.target.equals(id);
-        if (waiting != null || scenes.busy(now) != null)
+        if (scenes.busy(now) != null)
             return false;
         if (holder == null && id != null) {
             Scenes.Report pc = scenes.get(id, now);
@@ -186,12 +188,15 @@ public final class MainActivity extends Activity implements Panel.Actions {
         String platform = holder == null ? "" : mac ? "macos" : "windows";
         boolean ready = holder != null && holder.following && scenes.key(holder.peer) != null && infrared;
         boolean missed = holder != null && holder.id.equals(missTarget) && infrared;
+        String pending = waiting == null ? "" : Feedback.sceneNotice(operation);
+        boolean scenePending = !pending.isEmpty();
+        boolean checking = waiting != null && "check".equals(operation) && holder != null;
         boolean sync = holder != null && infrared && waiting == null && busy == null && returning == null;
-        boolean canGame = returning == null && waiting == null && scenes.canGame(holder, now);
-        boolean requested = scenes.hdmiRequested(now) && waiting == null;
+        boolean canGame = returning == null && !scenePending && scenes.canGame(holder, now);
+        boolean requested = scenes.hdmiRequested(now) && !scenePending;
         String gameInfo = canGame             ? "先用手柄唤醒"
             : requested                       ? "已请求 HDMI 1"
-            : waiting != null || busy != null ? "请稍候"
+            : scenePending || busy != null    ? "请稍候"
             : computers.size() < 2            ? "请先配对电脑"
             : holder == null                  ? "等待画面确认"
                                               : "需授权 HDMI 1";
@@ -199,7 +204,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         String route = holder == null ? (infrared ? "离线红外遥控" : "红外不可用")
             : mac                     ? "Mac 对应蓝牙"
                                       : "Windows 对应 LINE 1";
-        if (busy != null || waiting != null)
+        if (busy != null || scenePending)
             route = "等待画面确认";
         if (requested) {
             route = "已请求 HDMI 1";
@@ -212,13 +217,8 @@ public final class MainActivity extends Activity implements Panel.Actions {
             badge = online ? "画面待确认" : available ? "可唤醒电脑" : "独立控制";
             route = online ? "尚未确认当前电脑" : "电脑未连接";
         }
-        String pending = "sleep".equals(operation) ? "正在请求电脑睡眠…"
-            : "game".equals(operation) ? "正在请求 HDMI 1…"
-            : "check".equals(operation)           ? "正在复核当前画面…"
-                                                    : "正在请求交棒…";
         String message = busy != null ? progress(busy)
-            : waiting != null         ? pending
-            : now < noteUntil         ? note
+            : scenePending            ? pending
             : missed                  ? "当前为 " + (mac ? "Mac" : "Windows") + "，音源指令尚未发送。"
                                       : "";
         if (returning != null) {
@@ -232,8 +232,8 @@ public final class MainActivity extends Activity implements Panel.Actions {
             if (returning.onlyWake())
                 badge = "正在唤醒";
         }
-        panel.render(platform, canGame, gameInfo, badge, route, sync, message);
-        boolean available = waiting == null && busy == null && returning == null;
+        panel.render(platform, canGame, gameInfo, badge, route, sync, checking, message);
+        boolean available = !scenePending && busy == null && returning == null;
         showComputer(panel.mac, holder, now, available);
         showComputer(panel.win, holder, now, available);
         computers.refreshDetail();
@@ -241,7 +241,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
 
     private void showComputer(Panel.SceneCard card, Scenes.Report holder, long now, boolean available) {
         String id = scenes.id(card.platform);
-        boolean enabled = enable(card.platform, holder, now);
+        boolean enabled = (available || returning != null) && enable(card.platform, holder, now);
         if (id == null) {
             card.singleAction(enabled, "未配对", R.drawable.plus, "去配对");
             return;
@@ -308,7 +308,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         if (computers.requestedSleep(id))
             return;
         if (!initial.canSleep(now)) {
-            hint(pc.label() + " · " + initial.sleepState(now).hint);
+            feedback(sleepBlocked(pc.label(), initial.sleepState(now)));
             return;
         }
         Link connection = computers.get(id);
@@ -318,7 +318,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
             if (!active || !unlocked() || waiting != null || returning != null || scenes.busy(at) != null
                 || current == null || connection != computers.get(id)
                 || !current.mayConfirmSleep(initial, at) || at - now >= 30000) {
-                hint("电脑状态已变化或确认已超时，请重新操作");
+                feedback(error("无法请求睡眠", "电脑状态已变化或确认已超时，请重试"));
                 return;
             }
             submit(current, null, "sleep");
@@ -326,12 +326,15 @@ public final class MainActivity extends Activity implements Panel.Actions {
     }
 
     void sleepUnconfirmed(Computer pc, boolean failed) {
-        hint(pc.label() + (failed ? " 未能进入睡眠，请检查权限或正在进行的操作" : " 仍在线，未确认睡眠"));
+        feedback(failed ? error(pc.label() + " 未能进入睡眠", "请检查权限或正在进行的操作")
+                        : info(pc.label() + " 仍在线，未确认睡眠"));
     }
 
-    private void hint(String text) {
-        note = text;
-        noteUntil = SystemClock.elapsedRealtime() + 5500;
+    void feedback(Feedback message) {
+        if (!active)
+            return;
+        if (message.kind != Feedback.Kind.RECEIPT)
+            computers.foreground().showToast(message);
         render();
     }
 
@@ -344,7 +347,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
             if (l != null && l.request("check", null, 0) > 0)
                 any = true;
         }
-        hint(any ? "正在读取显示器输入源…" : "当前没有已连接的电脑");
+        feedback(info(any ? "正在读取显示器输入源…" : "当前没有已连接的电脑"));
     }
 
     @Override
@@ -357,7 +360,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
             if (returning.target.equals(scenes.id(platform))) {
                 boolean accepted = submitted();
                 stopReturn();
-                hint(accepted ? "已停止音箱跟随，电脑继续处理交棒" : "已取消等待");
+                feedback(info(accepted ? "已停止音箱跟随，电脑继续处理交棒" : "已取消等待"));
             }
             return;
         }
@@ -426,7 +429,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         Scenes.Report pc = scenes.get(device.id, now);
         if (computers.computer(device.id) == null
             || (pc == null ? !computers.canWake(device.id) : !pc.wake)) {
-            hint("请在这台电脑开启唤醒权限，保持手机前台完成连接");
+            feedback(info("请在 " + device.label() + " 开启唤醒权限", "保持手机应用在前台，等待连接"));
             return;
         }
         begin(ReturnPlan.wakeOnly(device.id, now), pc);
@@ -436,7 +439,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         String target = plan.target;
         returning = plan;
         wakeSent = false;
-        noteUntil = 0;
+        panel.clearToast();
         if (pc == null) {
             Computer device = computers.computer(target);
             String address = computers.wakeAddress(target);
@@ -469,7 +472,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
                 render();
             } else {
                 stopReturn();
-                hint("未能发送唤醒信号，请连接与电脑相同的 Wi-Fi 或手动唤醒");
+                feedback(error("未能发送唤醒信号", "请连接与电脑相同的 Wi-Fi，或手动唤醒"));
             }
         });
     }
@@ -506,20 +509,18 @@ public final class MainActivity extends Activity implements Panel.Actions {
         String name = targetName();
         stopReturn();
         if (p.stage == ReturnPlan.Stage.PREPARED) {
-            hint(name + " 已在线，已请求点亮输出。未切屏或发送音源");
+            feedback(info(name + " 已在线，已请求点亮输出", "未切屏或切换音源"));
         } else if (p.stage == ReturnPlan.Stage.DONE) {
             Remote.Key sound = scenes.key(p.target);
             if (!infrared)
-                hint(name + " 画面已确认，请用遥控器选" + sound.label);
-            else if (transmit(sound, true, p.target, "", ""))
-                hint(name + " 已接管，请听声音确认");
-            else
-                hint(name + " 已接管，未发红外，可点「同步音箱」");
+                feedback(info(name + " 画面已确认", "请用遥控器选择 " + sound.label));
+            else if (!transmit(sound, true, p.target, "", ""))
+                feedback(info(name + " 已接管，未发送红外", "可点「同步音箱」重试"));
         } else if (p.stage == ReturnPlan.Stage.TIMEOUT) {
-            hint(p.onlyWake() ? "等待超时，请确认 " + name + " 是否已唤醒"
-                              : "等待超时，未确认 " + name + "。请检查电脑和显示器输入源");
+            feedback(p.onlyWake() ? error("等待唤醒超时", "请确认 " + name + " 是否已唤醒")
+                                  : error("未能确认 " + name + " 画面", "等待超时，请检查电脑和显示器输入源"));
         } else {
-            hint("连接、授权或画面已变化，已停止等待");
+            feedback(info("已停止等待", "连接、授权或画面已变化"));
         }
     }
 
@@ -537,7 +538,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         long now = SystemClock.elapsedRealtime();
         long seq = link.request(command, target, holder.revision);
         if (seq == 0) {
-            hint("操作进行中，请稍后再试");
+            feedback(info("操作进行中，请稍后再试"));
             return;
         }
         operation = command;
@@ -547,7 +548,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         sequence = seq;
         waiting = link;
         until = now + 5200;
-        noteUntil = 0;
+        panel.clearToast();
         render();
     }
 
@@ -558,7 +559,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         }
         if (waiting != null && waiting.endpoint.id.equals(id)) {
             waiting = null;
-            hint("sleep".equals(operation) ? "连接已中断，未确认睡眠" : "连接已中断，请根据实际画面确认结果");
+            feedback(error("连接已中断", "sleep".equals(operation) ? "未确认睡眠，请核对电脑状态" : "请核对实际画面"));
         }
         generation++;
         render();
@@ -574,27 +575,28 @@ public final class MainActivity extends Activity implements Panel.Actions {
             waiting = null;
             String result = data.optString("result");
             if ("sleep".equals(operation)) {
-                hint("sleep_queued".equals(result) ? "已请求 " + link.endpoint.label() + " 睡眠"
-                                                   : r.sleepState(now).hint);
+                String name = link.endpoint.label();
+                feedback("sleep_queued".equals(result) ? success("已请求 " + name + " 睡眠")
+                                                       : sleepBlocked(name, r.sleepState(now)));
                 return;
             }
             if ("game".equals(operation)) {
                 Remote.Key sound = scenes.gameResult(r, sequence, result, now);
                 if (!"hdmi1_requested".equals(result))
-                    hint("未确认 HDMI 1 写入，未发 LINE 2，请核对画面");
+                    feedback(error("未确认 HDMI 1 写入", "未发送 LINE 2，请核对画面"));
                 else if (!infrared)
-                    hint("已请求 HDMI 1，请用遥控器选 LINE 2");
+                    feedback(info("已请求 HDMI 1", "请用遥控器选择 LINE 2"));
                 else if (sound == null || now >= until || !transmit(sound, true, "game", "", ""))
-                    hint("已请求 HDMI 1，未发红外，可单独点 LINE 2");
+                    feedback(info("已请求 HDMI 1，未发送红外", "可单独点 LINE 2"));
                 render();
                 return;
             } else if ("changed".equals(result)) {
-                hint("电脑状态已变化或正在切换，请确认后再试");
+                feedback(info("电脑状态已变化或正在切换", "请确认后再试"));
             } else if ("check".equals(operation)) {
                 if (scenes.holder(now) == r && r.revision == expectedRevision && now < until) {
                     press(scenes.key(r.id));
                 } else
-                    hint("画面归属已变化，请重新确认");
+                    feedback(info("画面归属已变化，请重新确认"));
             }
         }
         if (r.own && !r.busy) {
@@ -603,9 +605,9 @@ public final class MainActivity extends Activity implements Panel.Actions {
             if (!token.equals(prefs.getString(history, ""))) {
                 prefs.edit().putString(history, token).apply();
                 if ("failed".equals(r.phase))
-                    hint("未能确认交棒，请检查目标电脑和实际画面");
+                    feedback(error("未能确认交棒", "请检查目标电脑和实际画面"));
                 else if ("offline_requested".equals(r.phase))
-                    hint("已请求切换到 Windows，等待电脑上线");
+                    feedback(info("已请求切换到 Windows", "等待电脑上线"));
             }
         }
         JSONObject change = data.optJSONObject("change");
@@ -651,7 +653,7 @@ public final class MainActivity extends Activity implements Panel.Actions {
         if (!active || !unlocked())
             return;
         if (!infrared) {
-            hint("请用原遥控器选择 " + key.label);
+            feedback(info("请用原遥控器选择 " + key.label));
             return;
         }
         if (key == LINE1 || key == LINE2 || key == BLUETOOTH) {
@@ -660,7 +662,6 @@ public final class MainActivity extends Activity implements Panel.Actions {
             scenes.manual(SystemClock.elapsedRealtime());
             if ("check".equals(operation))
                 waiting = null;
-            noteUntil = 0;
         }
         if (transmit(key, false, "", "", ""))
             render();
@@ -692,24 +693,19 @@ public final class MainActivity extends Activity implements Panel.Actions {
             ui.post(() -> {
                 if (!remote.current(ticket) || !active)
                     return;
-                panel.report((sent ? "已发送 · " : "发送失败 · ") + key.label, !sent);
                 if (sent && (key == LINE1 || key == LINE2 || key == BLUETOOTH)) {
                     clearMiss();
                     if (automatic && !source.isEmpty())
                         prefs.edit().putString("seen." + source, token).apply();
                     else
                         prefs.edit().putLong("manualTime", System.currentTimeMillis()).apply();
-                    if ("game".equals(target))
-                        hint("已请求 HDMI 1，已发 LINE 2。请确认画面和声音。");
-                } else if (!sent && automatic) {
-                    if ("game".equals(target))
-                        hint("已请求 HDMI 1，红外发送失败，可单独点 LINE 2");
-                    else if (source.isEmpty())
-                        hint("画面已确认，音箱未发送，可点「同步音箱」");
-                    else
-                        markMiss(target, token, source);
+                } else if (!sent && !source.isEmpty()) {
+                    markMiss(target, token, source);
                 }
-                render();
+                // 电脑发起的跟随只有红外发送结果，不能据此确认目标已接管。
+                Feedback message = Feedback.infrared(key, sent, source.isEmpty() ? target : "");
+                panel.report(message);
+                feedback(message);
             });
         });
         return true;

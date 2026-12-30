@@ -1,5 +1,7 @@
 package org.deskbaton.irprobe;
 
+import static org.deskbaton.irprobe.Feedback.*;
+
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
@@ -7,7 +9,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.json.JSONObject;
@@ -199,7 +200,7 @@ final class Connections implements Link.Listener {
         if (link == pairing) {
             pairing = null;
             dismiss();
-            say(message);
+            app.feedback(error("配对未完成", message));
             return;
         }
         String id = link.endpoint.id;
@@ -209,7 +210,8 @@ final class Connections implements Link.Listener {
         scenes.disconnected(id);
         if (forgotten) {
             remove(link.endpoint);
-            say(message);
+            app.feedback(link.revoked() ? info(link.endpoint.label() + " 已解除配对")
+                                        : success("已解除与 " + link.endpoint.label() + " 的配对"));
         } else {
             errors.put(id, message);
             app.onDisconnected(id);
@@ -233,6 +235,7 @@ final class Connections implements Link.Listener {
 
     private void show(DeskDialog page) {
         dismiss();
+        panel.clearToast();
         dialog = page;
         page.show(() -> {
             if (dialog == page)
@@ -240,8 +243,8 @@ final class Connections implements Link.Listener {
         });
     }
 
-    private void say(String text) {
-        Toast.makeText(app, text, Toast.LENGTH_SHORT).show();
+    DeskView foreground() {
+        return dialog != null && dialog.isShowing() ? dialog : panel;
     }
 
     void devices() {
@@ -329,6 +332,7 @@ final class Connections implements Link.Listener {
                 scenes.disconnected(pc.id);
                 app.onDisconnected(pc.id);
                 connect(pc);
+                app.feedback(info("正在重新连接 " + pc.label() + "…"));
             });
             option("解除配对", true, () -> unpair(pc));
             refresh();
@@ -377,11 +381,12 @@ final class Connections implements Link.Listener {
         page.actions("取消", null, "解除配对", () -> {
             if (!connected) {
                 remove(pc);
+                app.feedback(info("已从手机移除 " + pc.label(), "请在电脑的设备管理中解除原有授权"));
                 return;
             }
             Link link = links.get(pc.id);
             if (link == null || link.request("forget", null, 0) == 0)
-                say("连接已变化，请重试");
+                app.feedback(error("未能解除配对", "连接已变化，请重试"));
         });
         show(page);
     }
@@ -408,7 +413,7 @@ final class Connections implements Link.Listener {
 
     private void pair(Computer pc) {
         if (paired.size() >= 2) {
-            say("已绑定两台电脑，请先解除要替换的电脑");
+            app.feedback(info("已配对两台电脑", "请先解除与旧电脑的配对"));
             return;
         }
         pairing = new Link(pc, true, this);
@@ -433,7 +438,7 @@ final class Connections implements Link.Listener {
             return;
         if (scenes.id(platform) != null || paired.containsKey(fingerprint)) {
             cancelPair();
-            say("已绑定同平台电脑，需先解除旧设备");
+            app.feedback(info("已配对同平台电脑", "请先解除与旧电脑的配对"));
             return;
         }
         DeskDialog page = new DeskDialog(app);
@@ -462,14 +467,13 @@ final class Connections implements Link.Listener {
         dismiss();
         String previous = scenes.id(pc.platform);
         if (previous != null && !previous.equals(pc.id)) {
-            say("已绑定同平台电脑，需先解除旧设备");
+            app.feedback(info("已配对同平台电脑", "请先解除与旧电脑的配对"));
             return false;
         }
         remember(pc);
         prefs.edit().putString(pc.platform, pc.encode()).apply();
         connect(pc);
-        say("已与 " + pc.name + " 配对");
-        app.render();
+        app.feedback(success("已配对 · " + pc.name));
         return true;
     }
 }

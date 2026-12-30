@@ -64,6 +64,9 @@ final class Link extends Thread {
     void wakeSaved(boolean saved) {
         wakeSaved = saved;
     }
+    boolean revoked() {
+        return revoked;
+    }
     void finish() {
         stopped = true;
         interrupt();
@@ -254,7 +257,7 @@ final class Link extends Thread {
         } catch (SecurityException e) {
             message = "请允许 DeskBaton 访问局域网";
         } catch (Exception e) {
-            message = pair ? "配对未完成，请检查电脑版本和配对请求" : "未连接，等待重试";
+            message = pair ? "请检查电脑地址、版本和配对请求" : "未连接，等待重试";
             if (!stopped)
                 android.util.Log.d("DeskBaton", "连接结束 · " + e.getClass().getSimpleName());
         } finally {

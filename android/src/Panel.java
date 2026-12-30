@@ -4,10 +4,12 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import static org.deskbaton.irprobe.Remote.Key.*;
 
+import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.view.Gravity;
 import android.view.View;
+import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -26,12 +28,13 @@ final class Panel extends DeskView {
     private final boolean tall, compact;
     private final Actions actions;
     private final String irError;
-    private final LinearLayout content;
+    private final LinearLayout content, deck;
     private final TextView monitor, receipt, route, notice, syncText;
     final SceneCard mac, win;
     private final SceneCard game;
     private final LinearLayout sync;
     private final ImageView syncIcon;
+    private final ObjectAnimator syncRotation;
     private final FrameLayout devices;
     private final StereoView stereo;
     private TextView menuStatus;
@@ -95,7 +98,7 @@ final class Panel extends DeskView {
         append(content, notice, 9);
 
         space(.22f);
-        LinearLayout deck = box(false);
+        deck = box(false);
         deck.setBackground(shape(card, 19, line));
         int padding = narrow ? 11 : tall ? 18 : 14;
         pad(deck, padding, padding);
@@ -113,6 +116,11 @@ final class Panel extends DeskView {
         sync = row();
         sync.setMinimumHeight(dp(48));
         syncIcon = icon(R.drawable.sync, 16, ink);
+        syncRotation = ObjectAnimator.ofFloat(syncIcon, View.ROTATION, 0f, 360f);
+        syncRotation.setStartDelay(350);
+        syncRotation.setDuration(900);
+        syncRotation.setRepeatCount(ObjectAnimator.INFINITE);
+        syncRotation.setInterpolator(new LinearInterpolator());
         LinearLayout syncBody = row();
         pad(syncBody, narrow ? 7 : 11, 9);
         syncBody.addView(syncIcon);
@@ -155,9 +163,9 @@ final class Panel extends DeskView {
     }
 
     void render(String holder, boolean canGame, String gameInfo, String badge, String target,
-        boolean canSync, String message) {
+        boolean canSync, boolean checking, String message) {
         String stamp = holder + "|" + canGame + "|" + gameInfo + "|" + badge + "|" + target + "|" + canSync
-            + "|" + message;
+            + "|" + checking + "|" + message;
         if (stamp.equals(lastRender))
             return;
         lastRender = stamp;
@@ -178,8 +186,12 @@ final class Panel extends DeskView {
         game.singleAction(canGame, gameInfo, R.drawable.arrow, "切换");
         route.setText(target);
         sync.setEnabled(canSync);
-        sync.setAlpha(canSync ? 1 : .48f);
-        sync.setContentDescription("同步音箱，" + target);
+        sync.setAlpha(canSync || checking ? 1 : .48f);
+        sync.setContentDescription("同步音箱，" + (checking ? "正在复核当前画面" : target));
+        if (!checking)
+            stopChecking();
+        else if (!syncRotation.isStarted())
+            syncRotation.start();
         syncText.setTextColor(wait ? ON : ink);
         syncIcon.setColorFilter(wait ? ON : ink);
         sync.getChildAt(0).setBackground(shape(wait ? ORANGE : card, 11, wait ? ORANGE : line));
@@ -187,15 +199,28 @@ final class Panel extends DeskView {
         notice.setVisibility(message.isEmpty() ? GONE : VISIBLE);
     }
 
-    void report(String message, boolean error) {
-        receipt.setText(message);
-        receipt.setTextColor(error ? red : accent);
-        removeCallbacks(clearReceipt);
-        if (error)
-            stereo.stopPulse();
-        else
-            stereo.pulse();
-        postDelayed(clearReceipt, error ? 3000 : 1500);
+    void stopChecking() {
+        syncRotation.cancel();
+        syncIcon.setRotation(0f);
+    }
+
+    int spaceBelowControls() {
+        return getHeight() - getPaddingBottom() - deck.getBottom() + getScrollY();
+    }
+
+    void report(Feedback result) {
+        if (result.kind == Feedback.Kind.ERROR) {
+            resetFeedback();
+            return;
+        }
+        if (result.kind == Feedback.Kind.RECEIPT) {
+            removeCallbacks(clearReceipt);
+            receipt.setText(result.title);
+            receipt.setTextColor(accent);
+            postDelayed(clearReceipt, 1500);
+        } else
+            resetFeedback();
+        stereo.pulse();
     }
 
     void resetFeedback() {

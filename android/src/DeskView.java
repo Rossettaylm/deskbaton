@@ -22,6 +22,7 @@ abstract class DeskView extends ScrollView {
     static final int ORANGE = 0xffff8845, ON = 0xff25170c;
     final boolean dark, narrow;
     final int ink, sub, line, card, slot, tint, accent, canvas, blue, red, green;
+    private DeskToast toast;
 
     DeskView(Context context) {
         super(context);
@@ -39,6 +40,23 @@ abstract class DeskView extends ScrollView {
         red = dark ? 0xffff787f : 0xffcd2e3e;
         green = dark ? 0xff94dfb8 : 0xff176c48;
         canvas = dark ? 0xff121317 : 0xfff6f6f7;
+    }
+
+    final void showToast(Feedback message) {
+        if (toast == null)
+            toast = new DeskToast(this);
+        toast.show(message);
+    }
+
+    final void clearToast() {
+        if (toast != null)
+            toast.dismiss();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        clearToast();
+        super.onDetachedFromWindow();
     }
 
     final int dp(float n) {

@@ -59,6 +59,34 @@ public final class SceneTest {
         check(!pc.canSleep(Scenes.FRESH), "过期状态不可用");
     }
 
+    private static void operationFeedback() {
+        check(Feedback.sceneNotice("check").isEmpty(), "同步音箱复核画面时不新增场景提示行");
+        for (String command : new String[] {"switch", "game", "sleep"})
+            check(!Feedback.sceneNotice(command).isEmpty(), "继续显示操作进度 " + command);
+        Feedback protection = Feedback.sleepBlocked("Windows", Scenes.SleepState.PROTECTED);
+        check(protection.title.contains("Windows") && protection.title.contains("保持唤醒")
+            && protection.detail.contains("默认") && protection.detail.contains("60 秒")
+            && protection.detail.contains("睡眠"), "睡眠受限说明目标、保护期和下一步");
+        check(Feedback.sleepBlocked("Mac", Scenes.SleepState.READY).kind == Feedback.Kind.ERROR,
+            "提交未被受理时不能显示已请求睡眠");
+        for (Remote.Key key : new Remote.Key[] {DOWN, UP, MUTE}) {
+            check(Feedback.infrared(key, true, "").kind == Feedback.Kind.RECEIPT, "连续按键仅在音箱回显");
+            check(Feedback.infrared(key, false, "").kind == Feedback.Kind.ERROR, "红外失败仍需提示");
+        }
+        Feedback manual = Feedback.infrared(LINE2, true, "");
+        check(manual.kind == Feedback.Kind.SUCCESS && manual.title.contains("已发送")
+            && !manual.title.contains("HDMI"), "单独选音源仅确认已发送");
+        check(protection.duration() > manual.duration(), "长说明预留阅读时间");
+        Feedback game = Feedback.infrared(LINE2, true, "game");
+        check(game.title.contains("已请求 HDMI 1") && game.title.contains("已发送 LINE 2"),
+            "同一条提示区分画面请求和音箱发送");
+        Feedback failed = Feedback.infrared(LINE2, false, "game");
+        check(failed.kind == Feedback.Kind.ERROR && failed.detail.contains("LINE 2"), "联动失败可单独重试");
+        Feedback returned = Feedback.infrared(BLUETOOTH, false, "mac");
+        check(returned.title.contains("Mac 已接管") && returned.detail.contains("同步音箱"),
+            "回程画面已确认时仅提示补发音源");
+    }
+
     private static void manualAddress() {
         java.net.InetSocketAddress pc = Wire.manualAddress(" 10.0.2.2:65535 ");
         check(pc.isUnresolved() && pc.getHostString().equals("10.0.2.2") && pc.getPort() == 65535,
@@ -72,6 +100,7 @@ public final class SceneTest {
     public static void main(String[] args) throws Exception {
         wakePacket();
         sleepAvailability();
+        operationFeedback();
         manualAddress();
         Scenes.Report idle = new Scenes.Report("mac","win",7,100);
         idle.run = "a";
@@ -196,6 +225,6 @@ public final class SceneTest {
             throw new AssertionError("音量不允许自动联动");
         } catch (IllegalArgumentException expected) {
         }
-        System.out.println("Android 场景、协议帧、重连与手动选源测试通过");
+        System.out.println("Android 场景、操作提示、协议帧、重连与手动选源测试通过");
     }
 }
