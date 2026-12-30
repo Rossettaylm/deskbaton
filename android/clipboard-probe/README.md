@@ -6,7 +6,7 @@
 
 ## 构建
 
-需要 JDK 17 或以上、Android SDK Platform 35、Build Tools 35.0.0、zip 和 unzip。在仓库根目录执行以下命令。脚本不安装或运行应用。
+需要 JDK 17 或以上、Android SDK Platform 35、Build Tools 35.0.0、zip 和 unzip。在仓库根目录执行以下命令。首次使用可运行 `android/gradlew --version` 准备 Gradle 8.13 自带的 Kotlin 编译器，或用 `KOTLIN_HOME` 指向本机 Kotlin 2.0 及以上版本。macOS 也可直接使用 Android Studio 自带的 Kotlin。脚本不安装或运行应用。
 
 ```bash
 android/clipboard-probe/build.sh --test

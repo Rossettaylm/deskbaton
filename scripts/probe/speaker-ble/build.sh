@@ -5,17 +5,14 @@ case "${1:-}" in
     ""|--test) ;;
     *) echo "用法：$0 [--test]" >&2; exit 2 ;;
 esac
-if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]]; then
-    export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-fi
-if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+source ../kotlin.sh
 out="${OUT_DIR:-$PWD/build}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d "$out/compile.XXXXXXXX")"
 mkdir -p "$work"/{classes,tests,dex}
-javac --release 8 -Xlint:all,-options -Werror -encoding UTF-8 -d "$work/tests" src/{Profile,Check}.java Test.java
-java -cp "$work/tests" org.deskbaton.speakerble.Test
+probe_compile "$work/tests" "" src/{Profile,Check}.kt Test.kt
+java -cp "$work/tests:$kotlin_stdlib" org.deskbaton.speakerble.Test
 if [[ "${1:-}" == "--test" ]]; then exit 0; fi
 
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
@@ -24,14 +21,15 @@ jar="$sdk/platforms/android-35/android.jar"
 "$bt/aapt2" compile --dir res -o "$work/res.zip"
 "$bt/aapt2" link -I "$jar" --java "$work" --manifest AndroidManifest.xml -A assets \
     -o "$work/base.apk" "$work/res.zip"
-javac --release 8 -Xlint:all,-options -Werror -encoding UTF-8 -cp "$jar" -d "$work/classes" \
-    src/*.java "$work/org/deskbaton/speakerble/R.java"
-"$bt/d8" --min-api 31 --lib "$jar" --output "$work/dex" "$work"/classes/org/deskbaton/speakerble/*.class
-"$bt/dexdump" -d "$work/dex/classes.dex" > "$work/dex.txt"
+javac --release 8 -Xlint:-options -encoding UTF-8 -cp "$jar" -d "$work/classes" "$work/org/deskbaton/speakerble/R.java"
+probe_compile "$work/classes" "$jar:$work/classes" src/*.kt
+probe_dex "$work" 31 "$work"/classes/org/deskbaton/speakerble/*.class
+for dex in "$work"/dex/classes*.dex; do
+    "$bt/dexdump" -d "$dex" >> "$work/dex.txt"
+done
 sed -nE 's/^.*invoke-.*\}, Landroid\/bluetooth\/([^:]+):.*$/\1/p' "$work/dex.txt" \
     | LC_ALL=C sort -u > "$work/bluetooth-api.txt"
 diff -u bluetooth-api.txt "$work/bluetooth-api.txt"
-(cd "$work/dex" && zip -q ../base.apk classes.dex)
 "$bt/zipalign" -f 4 "$work/base.apk" "$work/aligned.apk"
 key="$out/probe.jks"
 if [[ ! -f "$key" ]]; then

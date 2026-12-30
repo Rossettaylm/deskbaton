@@ -26,11 +26,11 @@
 
 ## 本地构建
 
-JDK 17 或 21、Android SDK Platform 35、Build Tools 35.0.0 和 zip。在仓库根目录执行以下命令。
+JDK 17 或 21、Android SDK Platform 35、Build Tools 35.0.0 和 zip。在仓库根目录执行以下命令。首次使用可运行 `android/gradlew --version` 准备 Gradle 8.13 自带的 Kotlin 编译器，或用 `KOTLIN_HOME` 指向本机 Kotlin 2.0 及以上版本。macOS 也可直接使用 Android Studio 自带的 Kotlin。
 
 ```bash
 bash scripts/probe/speaker-ble/build.sh --test
 bash scripts/probe/speaker-ble/build.sh
 ```
 
-第一条仅需 JDK。第二条另核对 APK 包名、权限、非定位声明、签名和 DEX 中直接调用的[蓝牙 API 清单](bluetooth-api.txt)。产物为 `scripts/probe/speaker-ble/build/DeskBaton-BLE.apk`。可用 `OUT_DIR` 指定输出目录。保留本地生成的测试签名 `probe.jks` 才能同签名升级。切勿提交或使用正式签名。脚本不安装、不连接设备。见[设计与验收](../../../docs/superpowers/specs/2026-12-27-speaker-remote-probe-design.md#独立的蓝牙服务检查)。
+第一条仅需 JDK 和 Kotlin。第二条另核对 APK 包名、权限、非定位声明、签名和 DEX 中直接调用的[蓝牙 API 清单](bluetooth-api.txt)。产物为 `scripts/probe/speaker-ble/build/DeskBaton-BLE.apk`。可用 `OUT_DIR` 指定输出目录。保留本地生成的测试签名 `probe.jks` 才能同签名升级。切勿提交或使用正式签名。脚本不安装、不连接设备。见[设计与验收](../../../docs/superpowers/specs/2026-12-27-speaker-remote-probe-design.md#独立的蓝牙服务检查)。

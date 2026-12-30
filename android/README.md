@@ -66,9 +66,9 @@
 
 ## 本地构建和验证
 
-在仓库根目录运行。纯 Java 测试需要 JDK 17 或 21。构建还需 Android SDK Platform 35、Build Tools 35.0.0 和 zip。macOS 默认使用 Android Studio 的 JBR 和用户 SDK，也可以指定 `JAVA_HOME` 和 `ANDROID_HOME`。
+在仓库根目录运行。使用 JDK 17 或 21、Android SDK Platform 36 和 Build Tools 35.0.0。macOS 默认使用 Android Studio 的 JBR 和用户 SDK，也可以指定 `JAVA_HOME` 和 `ANDROID_HOME`。首次构建需要联网下载 Gradle 和依赖。
 
-构建脚本直接编译随仓库提供的 [AndroidViewLiquidGlass 1.1.1](../docs/research/2026-12-30-android-liquid-glass.md) 源码，并将上游 LICENSE 和 NOTICE 打包到 APK。
+主应用使用 Kotlin 和 Jetpack Compose，在[构建配置](build.gradle.kts)中直接依赖 [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) 的原版 Backdrop 1.0.6。测试入口同时运行场景、回程和红外编码测试。
 
 ```sh
 bash android/build.sh --test

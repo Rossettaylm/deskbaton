@@ -5,19 +5,16 @@ case "${1:-}" in
     ""|--test|--shizuku) ;;
     *) echo "用法：$0 [--test|--shizuku]" >&2; exit 2 ;;
 esac
-if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]]; then
-    export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-fi
-if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+source ../../scripts/probe/kotlin.sh
 out="${OUT_DIR:-$PWD/build}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d "$out/compile.XXXXXXXX")"
 mkdir -p "$work/tests"
 package=org.deskbaton.clipboardprobe
-javac --release 8 -Xlint:-options -encoding UTF-8 -d "$work/tests" common/Policy.java common/Events.java tests/*.java
-java -cp "$work/tests" "$package.PolicyTest"
-java -cp "$work/tests" "$package.EventsTest"
+probe_compile "$work/tests" "" common/{Policy,Events}.kt tests/*.kt
+java -cp "$work/tests:$kotlin_stdlib" "$package.PolicyTest"
+java -cp "$work/tests:$kotlin_stdlib" "$package.EventsTest"
 if [[ "${1:-}" == "--test" ]]; then exit 0; fi
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 bt="$sdk/build-tools/35.0.0"
@@ -37,12 +34,13 @@ build_apk() {
     "$bt/aapt2" link -I "$jar" --manifest "$manifest" -o "$dir/base.apk"
     if [[ "$name" == ProbeShizuku ]]; then
         libs=("$work"/*.jar)
-        classpath="$classpath:$work/*:$out/shizuku/annotation.jar"
+        classpath="$classpath:$out/shizuku/annotation.jar"
+        for lib in "${libs[@]}"; do classpath="$classpath:$lib"; done
+        javac --release 8 -Werror -Xlint:-options -encoding UTF-8 -cp "$classpath" -d "$dir/classes" "$work/ITrial.java"
         zip -q "$dir/base.apk" shizuku/LICENSE
     fi
-    javac --release 8 -Werror -Xlint:-options -encoding UTF-8 -cp "$classpath" -d "$dir/classes" "$@"
-    "$bt/d8" --min-api 33 --lib "$jar" --output "$dir/dex" "$dir"/classes/org/deskbaton/clipboardprobe/*.class ${libs[@]+"${libs[@]}"}
-    (cd "$dir/dex" && zip -q ../base.apk classes.dex)
+    probe_compile "$dir/classes" "$classpath:$dir/classes" "$@"
+    probe_dex "$dir" 33 "$dir"/classes/org/deskbaton/clipboardprobe/*.class ${libs[@]+"${libs[@]}"}
     "$bt/zipalign" -f 4 "$dir/base.apk" "$dir/aligned.apk"
     "$bt/apksigner" sign --ks "$key" --ks-pass pass:android --out "$dir/$name.apk" "$dir/aligned.apk"
     "$bt/apksigner" verify "$dir/$name.apk"
@@ -72,8 +70,8 @@ if [[ "${1:-}" == "--shizuku" ]]; then
     "$bt/aidl" shizuku/org/deskbaton/clipboardprobe/ITrial.aidl "$work/ITrial.java"
     sed -e '/<uses-sdk/r shizuku/permissions.xml' -e '/android:theme=/r shizuku/application.xml' \
         probe/AndroidManifest.xml > "$work/AndroidManifest.xml"
-    build_apk ProbeShizuku "$work/AndroidManifest.xml" common/*.java probe/*.java shizuku/*.java "$work/ITrial.java"
+    build_apk ProbeShizuku "$work/AndroidManifest.xml" common/*.kt probe/*.kt shizuku/*.kt
 else
-    build_apk Probe probe/AndroidManifest.xml common/*.java probe/*.java plain/*.java
+    build_apk Probe probe/AndroidManifest.xml common/*.kt probe/*.kt plain/*.kt
 fi
-build_apk Samples samples/AndroidManifest.xml common/{Clips,Policy}.java samples/*.java
+build_apk Samples samples/AndroidManifest.xml common/{Clips,Policy}.kt samples/*.kt

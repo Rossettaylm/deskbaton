@@ -2,10 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]]; then
-    export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-fi
-if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+source ../kotlin.sh
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 bt="$sdk/build-tools/35.0.0"
 jar="$sdk/platforms/android-35/android.jar"
@@ -13,18 +10,18 @@ out="${OUT_DIR:-$PWD/build}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d "$out/compile.XXXXXXXX")"
-mkdir -p "$work"/{classes,test,dex}
+mkdir -p "$work"/{classes,tests,dex}
 
-javac --release 8 -Xlint:-options -encoding UTF-8 -d "$work/test" src/{Nec,Remote,Trial}.java Test.java
-java -cp "$work/test" org.deskbaton.irprobe.Test
+probe_compile "$work/tests" "" src/{Nec,Remote,Trial}.kt Test.kt
+java -cp "$work/tests:$kotlin_stdlib" org.deskbaton.irprobe.Test
 if [[ "${1:-}" == "--test" ]]; then exit 0; fi
 
 "$bt/aapt2" compile --dir res -o "$work/res.zip"
 "$bt/aapt2" link -I "$jar" --java "$work" --custom-package org.deskbaton.irprobe \
     --manifest AndroidManifest.xml -A assets -A probe-assets -o "$work/base.apk" "$work/res.zip"
-javac --release 8 -Xlint:-options -encoding UTF-8 -cp "$jar" -d "$work/classes" src/*.java "$work/org/deskbaton/irprobe/R.java"
-"$bt/d8" --min-api 26 --lib "$jar" --output "$work/dex" "$work"/classes/org/deskbaton/irprobe/*.class
-(cd "$work/dex" && zip -q ../base.apk classes.dex)
+javac --release 8 -Xlint:-options -encoding UTF-8 -cp "$jar" -d "$work/classes" "$work/org/deskbaton/irprobe/R.java"
+probe_compile "$work/classes" "$jar:$work/classes" src/*.kt
+probe_dex "$work" 26 "$work"/classes/org/deskbaton/irprobe/*.class
 "$bt/zipalign" -f 4 "$work/base.apk" "$work/aligned.apk"
 
 if [[ ! -f "$out/probe.jks" ]]; then

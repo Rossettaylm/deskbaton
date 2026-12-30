@@ -54,13 +54,13 @@
 
 ## 本地构建
 
-安装 JDK 17 或 21、Android SDK Platform 35、Build Tools 35.0.0 和 zip。macOS 默认使用 Android Studio 内置 JBR 及标准 SDK 位置，也可指定 `JAVA_HOME`、`ANDROID_HOME`。在仓库根目录执行以下命令。
+安装 JDK 17 或 21、Android SDK Platform 35、Build Tools 35.0.0 和 zip。macOS 默认使用 Android Studio 内置 JBR 及标准 SDK 位置，也可指定 `JAVA_HOME`、`ANDROID_HOME`。在仓库根目录执行以下命令。首次使用可运行 `android/gradlew --version` 准备 Gradle 8.13 自带的 Kotlin 编译器，或用 `KOTLIN_HOME` 指向本机 Kotlin 2.0 及以上版本。macOS 也可直接使用 Android Studio 自带的 Kotlin。
 
 ```bash
 bash scripts/probe/ir-remote/build.sh --test
 bash scripts/probe/ir-remote/build.sh
 ```
 
-第一条只需要 JDK，验证 13 个波形、配置冲突、逐键确认、超时、改选、按键间隔、在途互斥和会话切换。第二条包含测试、编译、签名和包名、权限核对，产物位于 `scripts/probe/ir-remote/build/DeskBaton-IR.apk`。指定 `OUT_DIR` 可改变构建目录。脚本不会自动安装或发送红外。
+第一条只需要 JDK 和 Kotlin，验证 13 个波形、配置冲突、逐键确认、超时、改选、按键间隔、在途互斥和会话切换。第二条包含测试、编译、签名和包名、权限核对，产物位于 `scripts/probe/ir-remote/build/DeskBaton-IR.apk`。指定 `OUT_DIR` 可改变构建目录。脚本不会自动安装或发送红外。
 
 首次构建在产物目录下生成独立测试签名 `probe.jks`。后续覆盖安装需保留同一签名。不要提交、分发私钥或用于正式发布。若已有其他签名的安装包，不要直接卸载覆盖。

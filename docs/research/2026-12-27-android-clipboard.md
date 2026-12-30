@@ -93,7 +93,7 @@
 | 手机 → 电脑 | 在手机「同步空间」点「发送当前剪贴板」，或者从原应用分享给 DeskBaton | 无需。点击时手机有输入焦点，分享时由来源提供内容 |
 | 手机 → 电脑 | 手机一直停在原应用，只在电脑上点「从手机复制」 | 需要。即使网络随时可用，手机仍要有权取得内容。若从未发送过，电脑端无数据可取 |
 
-[ClipboardManager](https://developer.android.com/reference/android/content/ClipboardManager#getPrimaryClip()) 允许有输入焦点的应用读取当前项。[Android 系统分享](https://developer.android.com/training/sharing/receive)可直接提供选中的文本。[Android 13 起写入有系统反馈](https://developer.android.com/about/versions/13/features)，测试时要区分系统提示和需要确认的弹窗。现有 [Android 应用](../../android/src/MainActivity.java#L112) 在前台建立连接，适合按需操作。
+[ClipboardManager](https://developer.android.com/reference/android/content/ClipboardManager#getPrimaryClip()) 允许有输入焦点的应用读取当前项。[Android 系统分享](https://developer.android.com/training/sharing/receive)可直接提供选中的文本。[Android 13 起写入有系统反馈](https://developer.android.com/about/versions/13/features)，测试时要区分系统提示和需要确认的弹窗。现有 [Android 应用](../../android/src/MainActivity.kt) 在前台建立连接，适合按需操作。
 
 [桌面剪贴板](../../crates/baton-clipboard/src/bridge.rs)现有待发记录按对端维护，确认送达就清除，不能拿来当共享历史。若支持按需取用，建议只保留当前本机复制的版本、类型和有效期，点击时回到来源核对并读取。若改为手动存入，空间中才会存在独立副本。两者的授权和隐私范围不同。沿用[现有不转发规则](../superpowers/specs/2026-12-19-clipboard-file-interaction-design.md)，从对端接收的内容不得再自动提供给第三台。
 
@@ -135,7 +135,7 @@ Shizuku 辅助读取允许保留原输入法。代价是手机多装一个有较
 
 ## 接入现有工程要改什么
 
-1. **让手机在其他应用里也能收件。** [MainActivity](../../android/src/MainActivity.java#L122) 在暂停时停止电脑连接，[Link](../../android/src/Link.java#L195) 目前用短周期轮询处理前台控制。[清单](../../android/AndroidManifest.xml) 的目标 SDK 为 35，未声明后台传输服务。同步单独管理连接和事件，避免把前台轮询和红外发射一起搬到后台。若符合[外接设备服务类型及其权限条件](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)，可评估用户主动开启、有持续通知的连接。Android 15 对目标 35 的 [dataSync 后台运行时长](https://developer.android.com/develop/background-work/services/fgs/timeout)有 24 小时内累计 6 小时的限制。[Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) 下网络可能暂停，需测试恢复。
+1. **让手机在其他应用里也能收件。** [MainActivity](../../android/src/MainActivity.kt) 在暂停时停止电脑连接，[Link](../../android/src/Link.kt) 目前用短周期轮询处理前台控制。[构建配置](../../android/build.gradle.kts) 的目标 SDK 为 35，未声明后台传输服务。同步单独管理连接和事件，避免把前台轮询和红外发射一起搬到后台。若符合[外接设备服务类型及其权限条件](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)，可评估用户主动开启、有持续通知的连接。Android 15 对目标 35 的 [dataSync 后台运行时长](https://developer.android.com/develop/background-work/services/fgs/timeout)有 24 小时内累计 6 小时的限制。[Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) 下网络可能暂停，需测试恢复。
 2. **两台电脑复用现有连接基础。** [协议 v11](../superpowers/specs/2026-12-26-android-desktop-scenes-design.md#联动首版的实现边界)仅给手机控制能力。后续复用局域网双向 TLS 和证书固定，增加独立授权的手机剪贴板能力。改变线上格式时同步升版并更新跨端格式测试。手机不加入持棒、热键或保活名单。
 3. **同一台机器只有一个地方决定能否覆盖。** 复用[桌面剪贴板的版本检查和串行写入](../../crates/baton-clipboard/src/bridge.rs)。每次本机复制由来源直发两个已授权对端。接收写入也要让其他连接知道本机版本已变化，但不再转发正文。结合来源、版本和本机写入标记判断回声，仅按文本去重会漏掉用户再次复制相同文本。离线只在内存保留最新有效项，最长 10 分钟。重连后不能证明接收端仍未变化就丢弃。
 4. **从短文本开始。** 首次开启与恢复时只建立本机基线，不上传旧内容。跳过敏感标记、文件和超过 32 MiB 的内容，手机另测可承受的单条上限。按版本检查 [ClipDescription](https://developer.android.com/reference/android/content/ClipDescription) 的敏感标记及 37.2 起的禁止远端同步、远端来源标记。未标记的内容也可能含秘密。不开历史、不记录正文。图片与文件单独验证。

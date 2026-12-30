@@ -2,3 +2,6 @@
 *.jks
 *.apk
 *.idsig
+/.gradle/
+/.kotlin/
+/local.properties
